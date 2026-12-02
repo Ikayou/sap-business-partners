@@ -1,0 +1,21 @@
+{
+  // Startet beim Öffnen des Ordners automatisch den Vite-Dev-Server (http://localhost:5173).
+  // Das Backend läuft separat (z. B. als systemd-Dienst, siehe README).
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Frontend: npm run dev",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": {
+        "cwd": "${workspaceFolder}/frontend",
+        // interaktive Shell, damit per nvm installiertes Node gefunden wird
+        "shell": { "executable": "bash", "args": ["-ic"] }
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "reveal": "silent", "panel": "dedicated" },
+      "runOptions": { "runOn": "folderOpen" }
+    }
+  ]
+}

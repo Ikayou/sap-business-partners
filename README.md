@@ -164,6 +164,37 @@ echo BACKEND_URL=http://localhost:8001 > .env.local
 
 **Entwicklung auf einem entfernten Server (SSH / VS Code Remote):** Es reicht, Port **5173** weiterzuleiten. Port 8000 bzw. 8001 muss nicht weitergeleitet werden, weil der Proxy auf dem Server selbst zum Backend verbindet.
 
+### 3. Automatisch starten (optional)
+
+**Backend als systemd-Dienst** (läuft ab dem Systemstart, auch ohne Anmeldung; wichtig für den n8n-Tagesbericht). Datei `~/.config/systemd/user/sap-backend.service`:
+
+```ini
+[Unit]
+Description=SAP Business Partners Dashboard - FastAPI-Backend (Port 8001)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/projekte/SAP/backend
+ExecStart=%h/projekte/SAP/backend/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8001
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now sap-backend.service
+loginctl enable-linger $USER          # Dienst auch ohne Anmeldung starten
+journalctl --user -u sap-backend -f   # Logs ansehen
+systemctl --user restart sap-backend  # nach Code-Änderungen neu starten
+```
+
+Pfade und Port an die eigene Umgebung anpassen (hier: virtuelle Umgebung in `backend/.venv`, Port 8001 wie in `frontend/.env.local`).
+
+**Frontend als VS-Code-Task:** `.vscode/tasks.json` startet `npm run dev` automatisch beim Öffnen des Ordners. Beim ersten Mal fragt VS Code, ob automatische Tasks erlaubt sind („Allow Automatic Tasks“ bzw. Befehl *Tasks: Manage Automatic Tasks*). Danach genügt es, den Ordner zu öffnen und [http://localhost:5173](http://localhost:5173) aufzurufen.
+
 ## Hinweise
 
 - Die `.env`-Datei mit dem API-Key ist in `.gitignore` eingetragen und wird nicht eingecheckt.
