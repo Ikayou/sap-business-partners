@@ -1,19 +1,24 @@
 # PostgreSQL für die SAP-Daten (eigene Datenbank, unabhängig von n8n)
+# Name, Benutzer und Passwort stehen nur in .env (nicht eingecheckt; Vorlage: .env.example).
+# Sie gelten beim ersten Start mit leerem Volume. Spätere Änderungen erfordern ein neues Volume
+# und einen neuen Import.
 services:
   db:
     image: postgres:16
     restart: unless-stopped
     environment:
-      POSTGRES_DB: sap
-      POSTGRES_USER: sap
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD in .env setzen}
+      # alle Werte aus .env; ":?" bricht mit Fehlermeldung ab, wenn der Wert dort fehlt
+      POSTGRES_DB: ${POSTGRES_DB:?fehlt in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?fehlt in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?fehlt in .env}
     ports:
-      - "127.0.0.1:5433:5432"   # nur lokal erreichbar
+      - "${POSTGRES_BIND:?fehlt in .env}:${POSTGRES_PORT:?fehlt in .env}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sap -d sap"]
+      # $$ = Variable wird im Container ausgewertet, nicht von Docker Compose
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
