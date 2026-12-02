@@ -16,6 +16,7 @@ Kleines Portfolio-Projekt: Eine React-Oberfläche zeigt Geschäftspartner und Au
 - **Währungsfilter**: Aufträge und Auswertungen je Währung (USD, EUR, AUD, ...)
 - **CSV-Export** der gefilterten Auftragsliste (Excel-tauglich)
 - **Verknüpfte Bereiche**: Partner, Aufträge und Auswertung hängen zusammen (siehe unten)
+- **Automatischer Tagesbericht mit n8n**: KI-Zusammenfassung der Kennzahlen jeden Morgen per Telegram (siehe [unten](#automatischer-tagesbericht-n8n))
 
 ### Verknüpfung der Bereiche
 
@@ -65,6 +66,43 @@ Technisch teilen sich die Bereiche einen gemeinsamen Filter-Zustand in `App.tsx`
 
 So funktioniert der Kundenname-Filter: Aufträge enthalten nur die Kundennummer (`SoldToParty`). Das Backend sucht zuerst die passenden Geschäftspartner über den Namen und filtert dann die Aufträge nach diesen Nummern. Die Namen der Treffer werden für die Anzeige wieder aufgelöst.
 
+## Automatischer Tagesbericht (n8n)
+
+Der n8n-Workflow [`n8n/sap-daily-summary.json`](n8n/sap-daily-summary.json) ruft jeden Morgen die Kennzahlen aus dem Backend ab, lässt sie von einem KI-Modell kurz zusammenfassen und verschickt das Ergebnis per Telegram.
+
+![n8n-Workflow](docs/screenshot-n8n-sap.png)
+
+```
+Jeden Tag 9:00 → KPI holen → Auswertung holen → Produkte holen → Prompt bauen → OpenRouter fasst zusammen → Telegram senden
+```
+
+| Knoten | Aufgabe |
+|---|---|
+| **Jeden Tag 9:00** | Zeitplan-Trigger (Cron `0 9 * * *`) |
+| **KPI holen** | `GET /api/sales-orders/kpi`: Kennzahlen der letzten 30 Tage mit Vorperiodenvergleich |
+| **Auswertung holen** | `GET /api/sales-orders/summary`: Top-Kunden |
+| **Produkte holen** | `GET /api/sales-orders/products`: Top-10-Produkte |
+| **Prompt bauen** | Code-Knoten: fasst die drei Antworten zusammen und baut einen deutschen Prompt (max. 8 Zeilen, reiner Text) |
+| **OpenRouter fasst zusammen** | `POST https://openrouter.ai/api/v1/chat/completions` mit dem Modell `google/gemini-2.5-flash-lite` |
+| **Telegram senden** | Versand des Berichts („📊 SAP Tagesbericht“) |
+
+Der Bericht enthält Nettowert, Anzahl und Veränderung gegenüber der Vorperiode in %, die Top-3-Kunden, die Top-3-Produkte und Auffälligkeiten wie Liefersperren.
+
+### Einrichten
+
+1. In n8n **Workflows → Import from File** und `n8n/sap-daily-summary.json` auswählen.
+2. In den drei Knoten „… holen“ die Backend-Adresse prüfen. Im Export steht `http://172.18.0.1:8001`: Das ist das Docker-Gateway, denn in einem n8n-Container ist `localhost` der Container selbst. Das Backend muss dafür auf Port 8001 und auf allen Schnittstellen laufen:
+   ```bash
+   uvicorn main:app --host 0.0.0.0 --port 8001
+   ```
+   Je nach Docker-Netz kann die Gateway-IP abweichen (`docker network inspect <netz>`); alternativ die IP des Rechners oder `http://host.docker.internal:8001` verwenden.
+3. Zugangsdaten (Credentials) anlegen und zuweisen:
+   - **OpenRouter**: „Bearer Auth“ mit dem API-Key von [openrouter.ai](https://openrouter.ai/)
+   - **Telegram**: Bot-Token von `@BotFather`; im Knoten `HIER_CHAT_ID_EINTRAGEN` durch die eigene Chat-ID ersetzen
+4. Mit **Test workflow** einmal manuell ausführen und danach den Workflow aktivieren.
+
+Die Abfragen haben ein Timeout von 60 Sekunden, weil die Auswertungen bis zu 5.000 Aufträge aus der SAP-Sandbox laden.
+
 ## Architektur
 
 ```
@@ -92,6 +130,7 @@ So funktioniert der Kundenname-Filter: Aufträge enthalten nur die Kundennummer 
 
 - **Frontend:** React 19, TypeScript, Vite, Recharts
 - **Backend:** Python, FastAPI, requests, python-dotenv
+- **Automatisierung:** n8n, OpenRouter (Gemini 2.5 Flash Lite), Telegram
 - **Datenquelle:** SAP API Business Hub Sandbox (`API_BUSINESS_PARTNER`, `API_SALES_ORDER_SRV`)
 
 ## Starten

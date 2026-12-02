@@ -5,58 +5,82 @@
       "parameters": {
         "rule": {
           "interval": [
-            { "field": "cronExpression", "expression": "0 9 * * *" }
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
           ]
         }
       },
-      "id": "a1000000-0000-4000-8000-000000000001",
+      "id": "d00379fa-252d-421d-a5f8-9a8b3d27e8fe",
       "name": "Jeden Tag 9:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [0, 0]
+      "position": [
+        -1216,
+        -16
+      ]
     },
     {
       "parameters": {
-        "url": "http://192.168.178.31:8000/api/sales-orders/kpi",
-        "options": { "timeout": 60000 }
+        "url": "http://172.18.0.1:8001/api/sales-orders/kpi",
+        "options": {
+          "timeout": 60000
+        }
       },
-      "id": "a1000000-0000-4000-8000-000000000002",
+      "id": "9c5cce1d-3cc0-47b8-a889-e1f5c0523b6d",
       "name": "KPI holen",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [220, 0]
+      "position": [
+        -992,
+        -16
+      ]
     },
     {
       "parameters": {
-        "url": "http://192.168.178.31:8000/api/sales-orders/summary",
-        "options": { "timeout": 60000 }
+        "url": "http://172.18.0.1:8001/api/sales-orders/summary",
+        "options": {
+          "timeout": 60000
+        }
       },
-      "id": "a1000000-0000-4000-8000-000000000003",
+      "id": "67b636e9-c3c6-4597-96b1-434afe915e20",
       "name": "Auswertung holen",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [440, 0]
+      "position": [
+        -768,
+        -16
+      ]
     },
     {
       "parameters": {
-        "url": "http://192.168.178.31:8000/api/sales-orders/products",
-        "options": { "timeout": 60000 }
+        "url": "http://172.18.0.1:8001/api/sales-orders/products",
+        "options": {
+          "timeout": 60000
+        }
       },
-      "id": "a1000000-0000-4000-8000-000000000004",
+      "id": "9c40286d-cba7-4306-95d6-e095ef2b3e09",
       "name": "Produkte holen",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [660, 0]
+      "position": [
+        -544,
+        -16
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const kpi = $('KPI holen').first().json;\nconst summary = $('Auswertung holen').first().json;\nconst products = $('Produkte holen').first().json;\n\nconst data = {\n  kpi,\n  topCustomers: summary.byCustomer,\n  topProducts: products.items,\n};\n\nconst prompt = `Du bist Assistent für einen SAP-Vertriebsbericht. Antworte ausschließlich auf Deutsch. Fasse die folgenden Daten in höchstens 8 Zeilen zusammen: Kennzahlen (Nettowert, Anzahl, Veränderung gegenüber der Vorperiode in %), Top-3-Kunden, Top-3-Produkte und Auffälligkeiten (z. B. Liefersperren). Nur reiner Text, kein Markdown.\\n\\n${JSON.stringify(data)}`;\n\nreturn [{ json: { prompt } }];"
+        "jsCode": "const kpi = $('KPI holen').first().json;\nconst summary = $('Auswertung holen').first().json;\nconst products = $('Produkte holen').first().json;\n\nconst data = {\n  kpi,\n  topCustomers: summary.byCustomer,\n  topProducts: products.items,\n};\n\nconst prompt = `Du bist Assistent für einen SAP-Vertriebsbericht. Fasse die folgenden Daten auf Deutsch in höchstens 8 Zeilen zusammen: Kennzahlen (Nettowert, Anzahl, Veränderung gegenüber der Vorperiode in %), Top-3-Kunden, Top-3-Produkte und Auffälligkeiten (z. B. Liefersperren). Nur reiner Text, kein Markdown.\\n\\n${JSON.stringify(data)}`;\n\nreturn [{ json: { prompt } }];"
       },
-      "id": "a1000000-0000-4000-8000-000000000005",
+      "id": "4b2041fa-6055-49a3-8c8a-2af7608d3903",
       "name": "Prompt bauen",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [880, 0]
+      "position": [
+        -336,
+        -16
+      ]
     },
     {
       "parameters": {
@@ -69,50 +93,108 @@
         "jsonBody": "={{ JSON.stringify({ model: 'google/gemini-2.5-flash-lite', max_tokens: 800, messages: [{ role: 'user', content: $json.prompt }] }) }}",
         "options": {}
       },
-      "id": "a1000000-0000-4000-8000-000000000006",
+      "id": "3b39c20c-88a3-4523-9a99-2a64fe75866e",
       "name": "OpenRouter fasst zusammen",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1100, 0]
+      "position": [
+        -112,
+        -16
+      ]
     },
     {
       "parameters": {
         "chatId": "HIER_CHAT_ID_EINTRAGEN",
         "text": "=📊 SAP Tagesbericht\n\n{{ $json.choices[0].message.content }}",
-        "additionalFields": { "appendAttribution": false }
+        "additionalFields": {
+          "appendAttribution": false
+        }
       },
-      "id": "a1000000-0000-4000-8000-000000000007",
+      "id": "c4c6674b-12d0-4405-98cc-9c5e608f6b38",
       "name": "Telegram senden",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
-      "position": [1320, -100]
-    },
-    {
-      "parameters": {
-        "sendTo": "HIER_EMAIL_EINTRAGEN",
-        "subject": "SAP Tagesbericht",
-        "message": "={{ $json.choices[0].message.content.replace(/\\n/g, '<br>') }}",
-        "options": {}
-      },
-      "id": "a1000000-0000-4000-8000-000000000008",
-      "name": "E-Mail senden (Gmail)",
-      "type": "n8n-nodes-base.gmail",
-      "typeVersion": 2.1,
-      "position": [1320, 100]
+      "position": [
+        112,
+        -16
+      ],
+      "webhookId": "dccf12fa-39ab-4ac4-8e71-2055e7cdaaf0"
     }
   ],
+  "pinData": {},
   "connections": {
-    "Jeden Tag 9:00": { "main": [[{ "node": "KPI holen", "type": "main", "index": 0 }]] },
-    "KPI holen": { "main": [[{ "node": "Auswertung holen", "type": "main", "index": 0 }]] },
-    "Auswertung holen": { "main": [[{ "node": "Produkte holen", "type": "main", "index": 0 }]] },
-    "Produkte holen": { "main": [[{ "node": "Prompt bauen", "type": "main", "index": 0 }]] },
-    "Prompt bauen": { "main": [[{ "node": "OpenRouter fasst zusammen", "type": "main", "index": 0 }]] },
+    "Jeden Tag 9:00": {
+      "main": [
+        [
+          {
+            "node": "KPI holen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KPI holen": {
+      "main": [
+        [
+          {
+            "node": "Auswertung holen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auswertung holen": {
+      "main": [
+        [
+          {
+            "node": "Produkte holen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Produkte holen": {
+      "main": [
+        [
+          {
+            "node": "Prompt bauen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt bauen": {
+      "main": [
+        [
+          {
+            "node": "OpenRouter fasst zusammen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "OpenRouter fasst zusammen": {
-      "main": [[
-        { "node": "Telegram senden", "type": "main", "index": 0 },
-        { "node": "E-Mail senden (Gmail)", "type": "main", "index": 0 }
-      ]]
+      "main": [
+        [
+          {
+            "node": "Telegram senden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
-  "settings": { "executionOrder": "v1" }
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": [],
+  "tags": []
 }
