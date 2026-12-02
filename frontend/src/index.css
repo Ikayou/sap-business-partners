@@ -68,3 +68,32 @@ table.products .share span:last-child { color: var(--muted); font-size: .85rem; 
 .delta.good { color: #067647; }
 .delta.bad { color: #b42318; }
 .delta.flat { color: var(--muted); }
+/* Analysen (SQL) */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; flex-wrap: wrap; }
+.tabs button { padding: 8px 14px; border: 0; background: transparent; cursor: pointer; font-size: .95rem; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button:hover { color: var(--text); }
+.tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.chart-box.tall { height: 320px; margin-bottom: 16px; }
+table.compact th, table.compact td { padding: 7px 10px; font-size: .9rem; }
+table.compact tbody tr { cursor: default; }
+.kpis.abc { grid-template-columns: repeat(3, 1fr); margin-bottom: 14px; }
+.segments { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 14px; }
+@media (max-width: 800px) { .segments { grid-template-columns: repeat(3, 1fr); } }
+.segments .kpi strong { font-size: 1.2rem; }
+.seg-TopKunden { border-left: 4px solid #067647; }
+.seg-TreueKunden { border-left: 4px solid #32d583; }
+.seg-Ausbaufhig { border-left: 4px solid #0a6ed1; }
+.seg-Nachlassend { border-left: 4px solid #f79009; }
+.seg-Gefhrdet { border-left: 4px solid #f04438; }
+.seg-Verloren { border-left: 4px solid #98a2b3; }
+.badge.abc-A { background: #dcfae6; color: #067647; }
+.badge.abc-B { background: #fef0c7; color: #b54708; }
+.badge.abc-C { background: #f2f4f7; color: var(--muted); }
+.cohort-wrap { overflow-x: auto; }
+table.cohorts th, table.cohorts td { padding: 6px 8px; font-size: .85rem; text-align: center; white-space: nowrap; }
+table.cohorts td:first-child, table.cohorts th:first-child { text-align: left; }
+table.cohorts tbody tr { cursor: default; }
+details.sql { margin-top: 14px; }
+details.sql summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
+details.sql pre { background: #101828; color: #e4e7ec; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: .8rem; line-height: 1.5; }
+code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: .85em; }

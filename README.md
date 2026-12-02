@@ -16,6 +16,7 @@ Kleines Portfolio-Projekt: Eine React-Oberfläche zeigt Geschäftspartner und Au
 - **Währungsfilter**: Aufträge und Auswertungen je Währung (USD, EUR, AUD, ...)
 - **CSV-Export** der gefilterten Auftragsliste (Excel-tauglich)
 - **Verknüpfte Bereiche**: Partner, Aufträge und Auswertung hängen zusammen (siehe unten)
+- **SQL-Analysen mit PostgreSQL**: nächtlicher Sync der SAP-Aufträge in eine eigene Datenbank; Trend mit Vorjahr, ABC-, RFM- und Kohortenanalyse, täglicher Verlauf des Auftragsbestands (siehe [unten](#sql-analysen-postgresql))
 - **Automatischer Tagesbericht mit n8n**: KI-Zusammenfassung der Kennzahlen jeden Morgen per Telegram (siehe [unten](#automatischer-tagesbericht-n8n))
 
 ### Verknüpfung der Bereiche
@@ -155,6 +156,44 @@ Kunden
 
 Die Abfragen haben ein Timeout von 60 Sekunden, weil die Auswertungen bis zu 5.000 Aufträge aus der SAP-Sandbox laden.
 
+## SQL-Analysen (PostgreSQL)
+
+Die OData-API der Sandbox liefert höchstens 5.000 Zeilen pro Abfrage, kennt keine Gruppierung und begrenzt die Anfragen pro Sekunde. Deshalb werden die Aufträge zusätzlich in eine eigene **PostgreSQL**-Datenbank übernommen und dort mit SQL ausgewertet.
+
+```
+SAP OData ──(sync.py, nachts)──▶ PostgreSQL ──(SQL)──▶ FastAPI /api/analytics/* ──▶ React „Analysen (SQL)“
+```
+
+**Sync (ETL)** – [`backend/sync.py`](backend/sync.py)
+- **Erstimport**: die letzten 24 Monate, monatsweise (Aufträge + Positionen). Ein abgebrochener Import wird beim nächsten Start fortgesetzt (`sap.initial_load`). Aktuell ca. 108.000 Aufträge in gut einer Minute.
+- **Delta**: danach nur Aufträge, deren `LastChangeDateTime` nach dem letzten Stand liegt (mit einem Tag Sicherheitsabstand). Aufträge werden per `INSERT … ON CONFLICT DO UPDATE` aktualisiert, ihre Positionen ersetzt.
+- **Kunden**: Namen neuer Auftraggeber aus `API_BUSINESS_PARTNER`.
+- **Momentaufnahme**: jeden Tag Auftragsbestand, Eingang der letzten 30 Tage und aktive Kunden in `sap.daily_snapshot` – Werte, die SAP nicht rückwirkend liefert.
+- Jeder Lauf wird in `sap.sync_run` protokolliert (Dauer, Anzahl, Fehler).
+
+**Datenmodell** – [`db/schema.sql`](db/schema.sql): `sap.customer`, `sap.sales_order`, `sap.sales_order_item` (inkl. `cost_amount` für die Marge), `sap.daily_snapshot`, `sap.sync_run`, `sap.initial_load`.
+
+**Auswertungen** – [`backend/analytics.py`](backend/analytics.py); im Frontend lässt sich zu jeder Auswertung die SQL-Abfrage anzeigen.
+
+| Auswertung | Frage | SQL-Technik |
+|---|---|---|
+| **Trend** | Wie entwickelt sich der Auftragseingang? Vorjahresvergleich, gleitender 3-Monats-Durchschnitt, Marge | `generate_series`, `LAG(…, 12) OVER`, `AVG() OVER (ROWS 2 PRECEDING)` |
+| **ABC-Analyse** | Welche Kunden/Produkte machen 80 % des Umsatzes aus? (Produkte mit Marge) | `SUM() OVER (ORDER BY …)` (kumulierte Summe), `ROW_NUMBER()` |
+| **RFM** | Welche Kunden sind Top-Kunden, welche gefährdet oder verloren? | CTEs, `NTILE(5)`, `CASE` |
+| **Kohorten** | Wie viele Neukunden eines Monats bestellen in den Folgemonaten wieder? | `date_trunc`, Join der Kohorte mit den Aktivmonaten |
+| **Verlauf** | Wie entwickelt sich der Auftragsbestand Tag für Tag? | tägliche `INSERT … ON CONFLICT` in `daily_snapshot` |
+
+| Endpunkt | Beschreibung |
+|---|---|
+| `GET /api/analytics/status` | Datenumfang und letzter Sync |
+| `GET /api/analytics/trend` | Monatsreihe mit Vorjahr, Ø 3 Monate und Marge |
+| `GET /api/analytics/abc?dimension=customer\|product&months=12` | ABC-Klassen |
+| `GET /api/analytics/rfm?months=12` | RFM-Werte und Segmente je Kunde |
+| `GET /api/analytics/cohorts` | Kohorten-Matrix |
+| `GET /api/analytics/snapshots` | Tägliche Momentaufnahmen |
+
+Hinweise zu den Sandbox-Daten: Es gibt nur rund 60 Kunden, die meisten bestellen täglich. Deshalb gibt es kaum Kohorten (Neukunden), und Kunden, die schon im ersten Datenmonat bestellt haben, zählen als Bestandskunden. Der laufende Monat wird im Trend nicht mit dem Vorjahr verglichen.
+
 ## Architektur
 
 ```
@@ -164,6 +203,12 @@ Die Abfragen haben ein Timeout von 60 Sekunden, weil die Auswertungen bis zu 5.0
 └──────────────┘   JSON   └───────────────┘        JSON         └────────────────────────┘
   Suche, Tabelle,          Key bleibt serverseitig,
   Details, Charts          Aggregation der Aufträge
+                                  │ SQL                      ▲
+                                  ▼                          │ sync.py (nachts, Delta)
+                          ┌───────────────┐                  │
+                          │ PostgreSQL    │ ◀────────────────┘
+                          │ :5433 (Docker)│
+                          └───────────────┘
 ```
 
 | Endpunkt | Beschreibung |
@@ -182,7 +227,8 @@ Die Abfragen haben ein Timeout von 60 Sekunden, weil die Auswertungen bis zu 5.0
 ## Technologien
 
 - **Frontend:** React 19, TypeScript, Vite, Recharts
-- **Backend:** Python, FastAPI, requests, python-dotenv
+- **Backend:** Python, FastAPI, requests, python-dotenv, psycopg 3
+- **Datenbank:** PostgreSQL 16 (Docker Compose)
 - **Automatisierung:** n8n, OpenRouter (Gemini 2.5 Flash Lite), Telegram
 - **Datenquelle:** SAP API Business Hub Sandbox (`API_BUSINESS_PARTNER`, `API_SALES_ORDER_SRV`)
 
@@ -199,7 +245,24 @@ echo SAP_API_KEY=dein_api_key > .env
 uvicorn main:app --port 8000
 ```
 
-### 2. Frontend
+### 2. Datenbank und Sync (für „Analysen (SQL)“)
+
+```bash
+cp .env.example .env                 # POSTGRES_PASSWORD setzen
+docker compose up -d                 # PostgreSQL auf 127.0.0.1:5433, Schema wird automatisch angelegt
+echo "DATABASE_URL=postgresql://sap:<passwort>@127.0.0.1:5433/sap" >> backend/.env
+cd backend && .venv/bin/python sync.py   # Erstimport (ca. 1–2 Minuten), danach nur noch Delta
+```
+
+Nächtlicher Sync per Cron (`crontab -e`):
+
+```
+30 2 * * * cd /home/yuichiro/projekte/SAP/backend && .venv/bin/python sync.py >> logs/sync.log 2>&1
+```
+
+Ohne Datenbank funktioniert der Rest der Oberfläche weiter; nur der Bereich „Analysen (SQL)“ zeigt dann einen Hinweis.
+
+### 3. Frontend
 
 ```bash
 cd frontend
@@ -217,7 +280,7 @@ echo BACKEND_URL=http://localhost:8001 > .env.local
 
 **Entwicklung auf einem entfernten Server (SSH / VS Code Remote):** Es reicht, Port **5173** weiterzuleiten. Port 8000 bzw. 8001 muss nicht weitergeleitet werden, weil der Proxy auf dem Server selbst zum Backend verbindet.
 
-### 3. Automatisch starten (optional)
+### 4. Automatisch starten (optional)
 
 **Backend als systemd-Dienst** (läuft ab dem Systemstart, auch ohne Anmeldung; wichtig für den n8n-Tagesbericht). Datei `/etc/systemd/system/sap-backend.service`:
 

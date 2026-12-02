@@ -3,7 +3,8 @@ import {
   Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 
-const API = "/api"; // wird vom Vite-Dev-Server an das Backend weitergeleitet (vite.config.ts)
+import { API, fmt, money, useFetch } from "./api";
+import Analytics from "./Analytics";
 
 type BusinessPartner = { id: string; name: string; category: string };
 type Detail = {
@@ -78,37 +79,6 @@ function filterQuery(f: OrderFilters) {
   if (f.customerId) q.set("customer_id", f.customerId);
   return q;
 }
-
-async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API}${path}`);
-  if (!res.ok) {
-    // Das Backend liefert bei SAP-Fehlern eine lesbare Meldung in "detail"
-    const body = await res.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${res.status}`);
-  }
-  return res.json();
-}
-
-function useFetch<T>(path: string) {
-  const [state, setState] = useState<{ path: string | null; data?: T; error?: string }>({ path: null });
-  useEffect(() => {
-    let cancelled = false;
-    getJson<T>(path)
-      .then((data) => !cancelled && setState({ path, data }))
-      .catch((e: Error) => !cancelled && setState({ path, error: e.message }));
-    return () => { cancelled = true; };
-  }, [path]);
-  const ready = state.path === path;
-  return {
-    data: ready ? state.data : undefined,
-    error: ready ? state.error : undefined,
-    loading: !ready,
-  };
-}
-
-const fmt = (n: number) => n.toLocaleString("de-DE", { maximumFractionDigits: 0 });
-const money = (n: number, cur: string) =>
-  n.toLocaleString("de-DE", { style: "currency", currency: cur });
 
 function PartnerDetail({ id, name, onShowOrders }: {
   id: string; name?: string; onShowOrders?: () => void;
@@ -599,12 +569,13 @@ export default function App() {
   return (
     <main className="app">
       <h1>SAP Business Partners</h1>
-      <p className="subtitle">React · FastAPI · SAP S/4HANA Cloud (OData)</p>
+      <p className="subtitle">React · FastAPI · SAP S/4HANA Cloud (OData) · PostgreSQL</p>
       <PartnerSearch onShowOrders={showOrdersOf} />
       <Orders f={f} setF={setF} />
       <Kpis f={f} setF={setF} />
       <SalesCharts f={f} onPickCustomer={showOrdersOf} />
       <Products f={f} />
+      <Analytics />
     </main>
   );
 }

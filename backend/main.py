@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sap_client import SapQuotaError, get, get_page
+from analytics import router as analytics_router
 
 app = FastAPI()
 app.add_middleware(
@@ -18,6 +19,7 @@ app.add_middleware(
     allow_origins=["http://localhost:5173"],  
     allow_methods=["*"], allow_headers=["*"],
 )
+app.include_router(analytics_router)  # SQL-Auswertungen (PostgreSQL)
 
 
 @app.exception_handler(requests.RequestException)
