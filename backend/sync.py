@@ -178,6 +178,24 @@ def snapshot(conn) -> None:
     """)
 
 
+def rfm_snapshot(conn) -> None:
+    """RFM-Segmente für gestern speichern (je Währung), Basis: letzte 12 Monate."""
+    from analytics import RFM_SQL  # gleiche Logik wie die Auswertung im Frontend
+
+    to = date.today() - timedelta(days=1)
+    start = (to.replace(day=1) - timedelta(days=31 * 11)).replace(day=1)
+    currencies = [r["currency"] for r in conn.execute(
+        "SELECT DISTINCT currency FROM sap.sales_order WHERE creation_date BETWEEN %s AND %s", (start, to))]
+    for cur in currencies:
+        rows = conn.execute(RFM_SQL, {"currency": cur, "from": start, "to": to}).fetchall()
+        with conn.transaction():
+            conn.execute("DELETE FROM sap.rfm_snapshot WHERE snapshot_date = %s AND currency = %s", (to, cur))
+            conn.cursor().executemany(
+                "INSERT INTO sap.rfm_snapshot (snapshot_date, currency, customer_id, segment, r, f, m, monetary) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                [(to, cur, r["customer"], r["segment"], r["r"], r["f"], r["m"], r["monetary"]) for r in rows])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SAP-Aufträge nach PostgreSQL synchronisieren")
     parser.add_argument("--months", type=int, default=24, help="Zeitraum des Erstimports in Monaten (Standard: 24)")
@@ -194,6 +212,7 @@ def main() -> int:
             o2, i2 = delta(conn, args.months)
             customers = sync_customers(conn)
             snapshot(conn)
+            rfm_snapshot(conn)
             conn.execute("UPDATE sap.sync_run SET finished_at = now(), status = 'ok', orders = %s, items = %s, "
                          "message = %s WHERE id = %s",
                          (o1 + o2, i1 + i2, f"{customers} neue Kunden", run_id))

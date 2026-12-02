@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sap_client import SapQuotaError, get, get_page
-from analytics import router as analytics_router
+from analytics import briefing_router, router as analytics_router
 
 app = FastAPI()
 app.add_middleware(
@@ -20,6 +20,7 @@ app.add_middleware(
     allow_methods=["*"], allow_headers=["*"],
 )
 app.include_router(analytics_router)  # SQL-Auswertungen (PostgreSQL)
+app.include_router(briefing_router)   # Tagesbericht für n8n (PostgreSQL)
 
 
 @app.exception_handler(requests.RequestException)
@@ -504,158 +505,3 @@ def sales_order_items(order_id: str):
         }
         for r in rows
     ]
-
-
-# --- Tagesbericht für die Geschäftsführung (n8n) -------------------------------
-
-BRIEFING_DAYS = 120            # Datenbasis: Aufträge der letzten 120 Tage
-BRIEFING_RECENT_DAYS = 30      # "aktiv" / Kundenkonzentration
-BRIEFING_BACKLOG_DAYS = 90     # Auftragsbestand: offene Aufträge dieser Tage
-BRIEFING_MAX_ROWS = 20000
-NEW_CUSTOMER_LOOKBACK = 365    # "neu" = davor ein Jahr lang keine Bestellung
-NEW_CUSTOMER_CHECKS = 20       # höchstens so viele Einzelprüfungen (Anfragelimit der Sandbox)
-BRIEFING_LIST = 10
-
-
-def _odata_day(d: date) -> str:
-    return f"datetime'{d.isoformat()}T00:00:00'"
-
-
-def _fetch_all(entity: str, params: dict, max_rows: int) -> tuple[list[dict], int]:
-    """Mehrere Seiten à 5.000 Zeilen laden (stabile Sortierung nötig)."""
-    rows, total = get_page("API_SALES_ORDER_SRV", entity, {**params, "$top": 5000, "$skip": 0})
-    while len(rows) < min(total, max_rows):
-        more, _ = get_page("API_SALES_ORDER_SRV", entity, {**params, "$top": 5000, "$skip": len(rows)})
-        if not more:
-            break
-        rows += more
-    return rows, total
-
-
-@app.get("/api/briefing")
-def briefing(ref: str | None = None,
-             currency: str | None = Query(None, pattern=r"^[A-Z]{3}$"),
-             large_from: float = Query(100000, ge=0)):
-    """Kennzahlen für den täglichen Bericht an die Geschäftsführung.
-
-    Stichtag ist standardmäßig gestern (der heutige Tag ist morgens noch unvollständig).
-    Enthält: Monat bis Stichtag vs. Vormonat, Auftragsbestand, Kundenkonzentration,
-    Großaufträge des Stichtags sowie neue und inaktive Kunden.
-    """
-    day = _parse_day(ref) if ref else date.today() - timedelta(days=1)
-    if not currency:
-        counts = _currency_counts()
-        currency = counts[0][0] if counts else "USD"
-    start = day - timedelta(days=BRIEFING_DAYS - 1)
-    rows, total = _fetch_all("A_SalesOrder", {
-        "$select": "SalesOrder,SoldToParty,TotalNetAmount,CreationDate,OverallSDProcessStatus,DeliveryBlockReason",
-        "$orderby": "CreationDate desc,SalesOrder desc",
-        "$filter": f"TransactionCurrency eq '{currency}' and CreationDate ge {_odata_day(start)}"
-                   f" and CreationDate lt {_odata_day(day + timedelta(days=1))}",
-    }, BRIEFING_MAX_ROWS)
-    orders = [{
-        "id": r["SalesOrder"], "customer": r["SoldToParty"], "amount": float(r["TotalNetAmount"] or 0),
-        "date": date.fromisoformat(_odata_date(r["CreationDate"])), "status": r["OverallSDProcessStatus"],
-        "blocked": bool(r["DeliveryBlockReason"]),
-    } for r in rows]
-
-    def stats(sel) -> dict:
-        return {"total": round(sum(o["amount"] for o in sel), 2), "count": len(sel)}
-
-    # 1. Monat bis Stichtag vs. gleicher Zeitraum im Vormonat
-    m_from = day.replace(day=1)
-    pm_to_full = m_from - timedelta(days=1)
-    pm_from = pm_to_full.replace(day=1)
-    pm_to = min(pm_from + timedelta(days=day.day - 1), pm_to_full)
-    month = {
-        "current": {"from": m_from.isoformat(), "to": day.isoformat(),
-                    **stats([o for o in orders if m_from <= o["date"] <= day])},
-        "previous": {"from": pm_from.isoformat(), "to": pm_to.isoformat(),
-                     **stats([o for o in orders if pm_from <= o["date"] <= pm_to])},
-    }
-
-    # 2. Auftragsbestand: offene / in Bearbeitung befindliche Aufträge
-    b_from = day - timedelta(days=BRIEFING_BACKLOG_DAYS - 1)
-    open_orders = [o for o in orders if o["date"] >= b_from and o["status"] in ("A", "B")]
-    backlog = {"from": b_from.isoformat(), "days": BRIEFING_BACKLOG_DAYS, **stats(open_orders),
-               "open": sum(o["status"] == "A" for o in open_orders),
-               "inProcess": sum(o["status"] == "B" for o in open_orders),
-               "blocked": sum(o["blocked"] for o in open_orders)}
-
-    # 3. Kundenkonzentration (letzte 30 Tage)
-    r_from = day - timedelta(days=BRIEFING_RECENT_DAYS - 1)
-    recent = [o for o in orders if o["date"] >= r_from]
-    prior = [o for o in orders if o["date"] < r_from]
-    by_customer: dict[str, float] = defaultdict(float)
-    for o in recent:
-        by_customer[o["customer"]] += o["amount"]
-    ranked = sorted(by_customer.items(), key=lambda kv: kv[1], reverse=True)
-    recent_total = sum(by_customer.values())
-    share = lambda n: round(sum(t for _, t in ranked[:n]) / recent_total * 100, 1) if recent_total else 0.0
-
-    # 4. Großaufträge am Stichtag
-    large = sorted((o for o in orders if o["date"] == day and o["amount"] >= large_from),
-                   key=lambda o: o["amount"], reverse=True)
-
-    # 5. Neue und inaktive Kunden
-    recent_set = set(by_customer)
-    prior_last: dict[str, date] = {}
-    prior_total: dict[str, float] = defaultdict(float)
-    for o in prior:
-        prior_last[o["customer"]] = max(prior_last.get(o["customer"], o["date"]), o["date"])
-        prior_total[o["customer"]] += o["amount"]
-    inactive_ids = sorted(set(prior_last) - recent_set, key=lambda c: prior_total[c], reverse=True)
-
-    # Kunden, die nur in den letzten 30 Tagen vorkommen: im Jahr davor wirklich keine Bestellung?
-    candidates = sorted(recent_set - set(prior_last))
-    look_from = r_from - timedelta(days=NEW_CUSTOMER_LOOKBACK)
-
-    def had_orders_before(cid: str) -> bool:
-        _, n = get_page("API_SALES_ORDER_SRV", "A_SalesOrder", {
-            "$top": 1, "$select": "SalesOrder",
-            # bis zum Beginn der 30 Tage (nicht nur bis start), falls die Datenbasis gekürzt ist
-            "$filter": f"SoldToParty eq '{_q(cid)}' and CreationDate ge {_odata_day(look_from)}"
-                       f" and CreationDate lt {_odata_day(r_from)}",
-        })
-        return n > 0
-
-    checked = candidates[:NEW_CUSTOMER_CHECKS]
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        before = dict(zip(checked, pool.map(had_orders_before, checked)))
-    new_ids = sorted((c for c in checked if not before[c]), key=lambda c: by_customer[c], reverse=True)
-    first_order = {c: min(o["date"] for o in recent if o["customer"] == c) for c in new_ids}
-
-    names = _customer_names({c for c, _ in ranked[:3]} | {o["customer"] for o in large[:BRIEFING_LIST]}
-                            | set(new_ids[:BRIEFING_LIST]) | set(inactive_ids[:BRIEFING_LIST]))
-    name = lambda c: names.get(c, c)
-
-    return {
-        "currency": currency,
-        "refDate": day.isoformat(),
-        "basis": {"from": start.isoformat(), "orders": len(orders), "total": total,
-                  "truncated": total > len(orders)},
-        "monthToDate": month,
-        "backlog": backlog,
-        "concentration": {
-            "from": r_from.isoformat(), "customers": len(ranked), "top1Share": share(1), "top3Share": share(3),
-            "top3": [{"customer": c, "name": name(c), "total": round(t, 2),
-                      "share": round(t / recent_total * 100, 1)} for c, t in ranked[:3]],
-        },
-        "largeOrders": {
-            "threshold": large_from, "count": len(large),
-            "items": [{"id": o["id"], "customer": o["customer"], "name": name(o["customer"]),
-                       "amount": round(o["amount"], 2), "status": STATUS.get(o["status"], "Unbekannt")}
-                      for o in large[:BRIEFING_LIST]],
-        },
-        "newCustomers": {
-            "lookbackDays": NEW_CUSTOMER_LOOKBACK, "count": len(new_ids),
-            "unchecked": len(candidates) - len(checked),
-            "items": [{"customer": c, "name": name(c), "firstOrder": first_order[c].isoformat(),
-                       "total": round(by_customer[c], 2)} for c in new_ids[:BRIEFING_LIST]],
-        },
-        "inactiveCustomers": {
-            "inactiveDays": BRIEFING_RECENT_DAYS, "count": len(inactive_ids),
-            "items": [{"customer": c, "name": name(c), "lastOrder": prior_last[c].isoformat(),
-                       "previousTotal": round(prior_total[c], 2)} for c in inactive_ids[:BRIEFING_LIST]],
-        },
-    }

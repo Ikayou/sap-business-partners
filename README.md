@@ -69,20 +69,20 @@ So funktioniert der Kundenname-Filter: Aufträge enthalten nur die Kundennummer 
 
 ## Automatischer Tagesbericht (n8n)
 
-Der n8n-Workflow [`n8n/sap-daily-summary.json`](n8n/sap-daily-summary.json) schickt der Geschäftsführung jeden Morgen einen Vertriebsbericht per Telegram. Er enthält den Auftragseingang der letzten 30 Tage, den Monat bis gestern im Vergleich zum Vormonat, den Auftragsbestand, Großaufträge, die Abhängigkeit von den größten Kunden sowie neue und inaktive Kunden. Stichtag ist jeweils **gestern**, weil der laufende Tag morgens noch unvollständig ist. Am Ende steht eine kurze KI-Einschätzung.
+Der n8n-Workflow [`n8n/sap-daily-summary.json`](n8n/sap-daily-summary.json) schickt der Geschäftsführung jeden Morgen einen Vertriebsbericht per Telegram. Er enthält den Auftragseingang der letzten 30 Tage, den Monat bis gestern im Vergleich zum Vormonat, den Auftragsbestand, Großaufträge, die Abhängigkeit von den größten Kunden, die Top-Produkte mit Marge, neue und inaktive Kunden sowie Kunden, deren RFM-Segment sich verschlechtert hat. Stichtag ist jeweils **gestern**, weil der laufende Tag morgens noch unvollständig ist. Am Ende steht eine kurze KI-Einschätzung.
 
-![n8n-Workflow](docs/screenshot-n8n-sap2.png)
+Alle Zahlen kommen in **einer** Abfrage aus PostgreSQL (`/api/briefing`, ca. 0,1 s statt vorher ca. 4 s über OData). Ist der nächtliche Sync fehlgeschlagen oder veraltet, steht eine ⚠️-Warnung am Anfang des Berichts; ist das Backend nicht erreichbar, kommt statt des Berichts eine Fehlermeldung.
+
+![n8n-Workflow](docs/screenshot-n8n-sap.png)
 
 ```
-Jeden Tag 9:00 → KPI holen → Briefing holen → Produkte holen → Bericht vorbereiten → OpenRouter Einschätzung → Nachricht bauen → Telegram senden
+Jeden Tag 9:00 → Briefing holen → Bericht vorbereiten → OpenRouter Einschätzung → Nachricht bauen → Telegram senden
 ```
 
 | Knoten | Aufgabe |
 |---|---|
 | **Jeden Tag 9:00** | Zeitplan-Trigger (Cron `0 9 * * *`) |
-| **KPI holen** | `GET /api/sales-orders/kpi?date_to=<gestern>`: Auftragseingang der 30 Tage bis gestern mit Vorperiodenvergleich |
-| **Briefing holen** | `GET /api/briefing`: Monat bis Stichtag, Auftragsbestand, Großaufträge, Top-3-Kunden mit Konzentration, neue und inaktive Kunden (gleicher Stichtag und gleiche Währung wie die KPI) |
-| **Produkte holen** | `GET /api/sales-orders/products`: Top-Produkte für denselben Zeitraum |
+| **Briefing holen** | `GET /api/briefing?ref=<gestern>`: alle Kennzahlen aus PostgreSQL. Bei einem Fehler läuft der Workflow weiter („On Error: Continue“), damit die Fehlermeldung per Telegram ankommt |
 | **Bericht vorbereiten** | Code-Knoten: baut den Bericht selbst (deutsche Zahlenformate, Mio.-Angaben, ▲/▼ mit 🟢/🔴, Anteile in %) und den Prompt für die Einschätzung |
 | **OpenRouter Einschätzung** | `POST https://openrouter.ai/api/v1/chat/completions` (`google/gemini-2.5-flash-lite`): höchstens 3 Sätze mit wichtigster Veränderung, Risiko und Empfehlung |
 | **Nachricht bauen** | Code-Knoten: hängt die Einschätzung an; fällt OpenRouter aus, wird der Bericht trotzdem verschickt |
@@ -98,6 +98,8 @@ Die Zahlen stammen direkt aus dem Code-Knoten und nicht aus dem KI-Modell. So ka
 | **Abhängigkeit** | Anteil der drei größten Kunden am Auftragseingang der 30 Tage: unter 40 % 🟢 gering, ab 40 % 🟡 mittel, ab 60 % 🔴 hoch |
 | **Neue Kunden** | bestellen in den letzten 30 Tagen, aber im Jahr davor nicht |
 | **Inaktive Kunden** | haben in den 90 Tagen davor bestellt, in den letzten 30 Tagen aber nicht |
+| **Segmentwechsel** | Vergleich der täglichen RFM-Segmente (`sap.rfm_snapshot`) mit dem Stand von vor 7 Tagen, z. B. „Top-Kunden → Gefährdet“ |
+| **Warnungen** | letzter Sync fehlgeschlagen, kein erfolgreicher Sync seit 30 Stunden, Daten reichen nicht bis zum Stichtag |
 
 Beispiel:
 
@@ -129,13 +131,15 @@ Top-Kunden (30 Tage)
 ⚖️ Top 3 = 23,1 % des Auftragseingangs · Abhängigkeit 🟢 gering
 
 Top-Produkte (30 Tage)
-1. Racing Bike R300 – 20,6 Mio. USD (25,1 %)
-2. M550 BIKE – 14,2 Mio. USD (17,3 %)
-3. M525 BIKE – 10,8 Mio. USD (13,2 %)
+1. Racing Bike R300 – 20,6 Mio. USD (25,1 %, Marge 32,7 %)
+2. M550 BIKE – 14,2 Mio. USD (17,3 %, Marge 44,2 %)
+3. M525 BIKE – 10,8 Mio. USD (13,2 %, Marge 23,6 %)
 
 Kunden
 🆕 Neu (erste Bestellung seit über einem Jahr): keine
 💤 Seit 30 Tagen ohne Bestellung: keine
+📉 Verschlechtert seit 24.11. (RFM-Segment): 1
+   • US Specialty Cycles 9: Top-Kunden → Gefährdet
 
 💡 Einschätzung
 (2–3 Sätze vom KI-Modell)
@@ -168,10 +172,10 @@ SAP OData ──(sync.py, nachts)──▶ PostgreSQL ──(SQL)──▶ FastA
 - **Erstimport**: die letzten 24 Monate, monatsweise (Aufträge + Positionen). Ein abgebrochener Import wird beim nächsten Start fortgesetzt (`sap.initial_load`). Aktuell ca. 108.000 Aufträge in gut einer Minute.
 - **Delta**: danach nur Aufträge, deren `LastChangeDateTime` nach dem letzten Stand liegt (mit einem Tag Sicherheitsabstand). Aufträge werden per `INSERT … ON CONFLICT DO UPDATE` aktualisiert, ihre Positionen ersetzt.
 - **Kunden**: Namen neuer Auftraggeber aus `API_BUSINESS_PARTNER`.
-- **Momentaufnahme**: jeden Tag Auftragsbestand, Eingang der letzten 30 Tage und aktive Kunden in `sap.daily_snapshot` – Werte, die SAP nicht rückwirkend liefert.
+- **Momentaufnahme**: jeden Tag Auftragsbestand, Eingang der letzten 30 Tage und aktive Kunden in `sap.daily_snapshot` sowie das RFM-Segment jedes Kunden in `sap.rfm_snapshot` – Werte, die SAP nicht rückwirkend liefert.
 - Jeder Lauf wird in `sap.sync_run` protokolliert (Dauer, Anzahl, Fehler).
 
-**Datenmodell** – [`db/schema.sql`](db/schema.sql): `sap.customer`, `sap.sales_order`, `sap.sales_order_item` (inkl. `cost_amount` für die Marge), `sap.daily_snapshot`, `sap.sync_run`, `sap.initial_load`.
+**Datenmodell** – [`db/schema.sql`](db/schema.sql): `sap.customer`, `sap.sales_order`, `sap.sales_order_item` (inkl. `cost_amount` für die Marge), `sap.daily_snapshot`, `sap.rfm_snapshot`, `sap.sync_run`, `sap.initial_load`.
 
 **Auswertungen** – [`backend/analytics.py`](backend/analytics.py); im Frontend lässt sich zu jeder Auswertung die SQL-Abfrage anzeigen.
 
@@ -193,6 +197,18 @@ SAP OData ──(sync.py, nachts)──▶ PostgreSQL ──(SQL)──▶ FastA
 | `GET /api/analytics/snapshots` | Tägliche Momentaufnahmen |
 
 Hinweise zu den Sandbox-Daten: Es gibt nur rund 60 Kunden, die meisten bestellen täglich. Deshalb gibt es kaum Kohorten (Neukunden), und Kunden, die schon im ersten Datenmonat bestellt haben, zählen als Bestandskunden. Der laufende Monat wird im Trend nicht mit dem Vorjahr verglichen.
+
+## Tests und CI
+
+```bash
+cd backend
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -v
+```
+
+- **18 Tests** in [`backend/tests/`](backend/tests/): ABC-Klassen, RFM-Segmente, Vorjahresvergleich und gleitender Durchschnitt, Kohorten, Tagesbericht (Kennzahlen, neue/inaktive Kunden, Segmentwechsel, Warnungen), Upsert im Sync, Snapshot sowie Hilfsfunktionen (Datum, CSV-Injection).
+- Die Tests laufen gegen eine eigene Datenbank **`sap_test`**, die bei jedem Lauf neu aufgebaut und mit kleinen, bekannten Daten gefüllt wird. Die echten Daten werden nicht berührt; SAP wird nicht aufgerufen.
+- **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) führt bei jedem Push die Backend-Tests mit einem PostgreSQL-Service-Container sowie Lint und Build des Frontends aus.
 
 ## Architektur
 
@@ -221,7 +237,7 @@ Hinweise zu den Sandbox-Daten: Es gibt nur rund 60 Kunden, die meisten bestellen
 | `GET /api/sales-orders/products` (gleiche Filter wie die Liste) | Top 10 Produkte nach Nettowert (neueste 5.000 passende Positionen) |
 | `GET /api/sales-orders/export.csv` (gleiche Filter wie die Liste) | CSV-Download (bis zu 5.000 Aufträge) |
 | `GET /api/sales-orders/kpi` (gleiche Filter wie die Liste) | Kennzahlen des Zeitraums und der Vorperiode (ohne Datum: letzte 30 Tage) |
-| `GET /api/briefing?ref=JJJJ-MM-TT&currency=USD&large_from=100000` | Kennzahlen für den Tagesbericht (Stichtag standardmäßig gestern): Monat bis Stichtag, Auftragsbestand, Großaufträge, Kundenkonzentration, neue und inaktive Kunden. Grundlage: Aufträge der letzten 120 Tage (max. 20.000) |
+| `GET /api/briefing?ref=JJJJ-MM-TT&currency=USD&large_from=100000` | Tagesbericht aus PostgreSQL (Stichtag standardmäßig gestern): 30-Tage-Kennzahlen, Monat bis Stichtag, Auftragsbestand, Großaufträge, Konzentration, Top-Produkte, neue/inaktive Kunden, RFM-Segmentwechsel, Warnungen zum Sync |
 | `GET /api/sales-orders/summary` (gleiche Filter wie die Liste) | Auswertung der neuesten 5.000 passenden Aufträge nach Tag/Monat und Kunde (mit Namen) |
 
 ## Technologien
@@ -229,6 +245,7 @@ Hinweise zu den Sandbox-Daten: Es gibt nur rund 60 Kunden, die meisten bestellen
 - **Frontend:** React 19, TypeScript, Vite, Recharts
 - **Backend:** Python, FastAPI, requests, python-dotenv, psycopg 3
 - **Datenbank:** PostgreSQL 16 (Docker Compose)
+- **Tests & CI:** pytest, GitHub Actions
 - **Automatisierung:** n8n, OpenRouter (Gemini 2.5 Flash Lite), Telegram
 - **Datenquelle:** SAP API Business Hub Sandbox (`API_BUSINESS_PARTNER`, `API_SALES_ORDER_SRV`)
 
@@ -248,9 +265,9 @@ uvicorn main:app --port 8000
 ### 2. Datenbank und Sync (für „Analysen (SQL)“)
 
 ```bash
-cp .env.example .env                 # POSTGRES_PASSWORD setzen
+cp .env.example .env                 # POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD eintragen (Pflicht)
 docker compose up -d                 # PostgreSQL auf 127.0.0.1:5433, Schema wird automatisch angelegt
-echo "DATABASE_URL=postgresql://sap:<passwort>@127.0.0.1:5433/sap" >> backend/.env
+echo "DATABASE_URL=postgresql://<benutzer>:<passwort>@127.0.0.1:5433/<datenbank>" >> backend/.env
 cd backend && .venv/bin/python sync.py   # Erstimport (ca. 1–2 Minuten), danach nur noch Delta
 ```
 

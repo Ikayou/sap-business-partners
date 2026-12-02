@@ -77,3 +77,16 @@ CREATE TABLE IF NOT EXISTS sap.daily_snapshot (
     created_at       timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (snapshot_date, currency)
 );
+
+-- Tägliche RFM-Segmente je Kunde (um Segmentwechsel zu erkennen, z. B. Top-Kunde -> gefährdet)
+CREATE TABLE IF NOT EXISTS sap.rfm_snapshot (
+    snapshot_date  date NOT NULL,
+    currency       char(3) NOT NULL,
+    customer_id    text NOT NULL,
+    segment        text NOT NULL,
+    r              smallint NOT NULL,
+    f              smallint NOT NULL,
+    m              smallint NOT NULL,
+    monetary       numeric(15,2) NOT NULL,
+    PRIMARY KEY (snapshot_date, currency, customer_id)
+);
