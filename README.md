@@ -70,7 +70,7 @@ So funktioniert der Kundenname-Filter: Aufträge enthalten nur die Kundennummer 
 
 Der n8n-Workflow [`n8n/sap-daily-summary.json`](n8n/sap-daily-summary.json) schickt der Geschäftsführung jeden Morgen einen Vertriebsbericht per Telegram. Er enthält den Auftragseingang der letzten 30 Tage, den Monat bis gestern im Vergleich zum Vormonat, den Auftragsbestand, Großaufträge, die Abhängigkeit von den größten Kunden sowie neue und inaktive Kunden. Stichtag ist jeweils **gestern**, weil der laufende Tag morgens noch unvollständig ist. Am Ende steht eine kurze KI-Einschätzung.
 
-![n8n-Workflow](docs/screenshot-n8n-sap.png)
+![n8n-Workflow](docs/screenshot-n8n-sap2.png)
 
 ```
 Jeden Tag 9:00 → KPI holen → Briefing holen → Produkte holen → Bericht vorbereiten → OpenRouter Einschätzung → Nachricht bauen → Telegram senden
