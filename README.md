@@ -68,25 +68,77 @@ So funktioniert der Kundenname-Filter: Aufträge enthalten nur die Kundennummer 
 
 ## Automatischer Tagesbericht (n8n)
 
-Der n8n-Workflow [`n8n/sap-daily-summary.json`](n8n/sap-daily-summary.json) ruft jeden Morgen die Kennzahlen aus dem Backend ab, lässt sie von einem KI-Modell kurz zusammenfassen und verschickt das Ergebnis per Telegram.
+Der n8n-Workflow [`n8n/sap-daily-summary.json`](n8n/sap-daily-summary.json) schickt der Geschäftsführung jeden Morgen einen Vertriebsbericht per Telegram. Er enthält den Auftragseingang der letzten 30 Tage, den Monat bis gestern im Vergleich zum Vormonat, den Auftragsbestand, Großaufträge, die Abhängigkeit von den größten Kunden sowie neue und inaktive Kunden. Stichtag ist jeweils **gestern**, weil der laufende Tag morgens noch unvollständig ist. Am Ende steht eine kurze KI-Einschätzung.
 
 ![n8n-Workflow](docs/screenshot-n8n-sap.png)
 
 ```
-Jeden Tag 9:00 → KPI holen → Auswertung holen → Produkte holen → Prompt bauen → OpenRouter fasst zusammen → Telegram senden
+Jeden Tag 9:00 → KPI holen → Briefing holen → Produkte holen → Bericht vorbereiten → OpenRouter Einschätzung → Nachricht bauen → Telegram senden
 ```
 
 | Knoten | Aufgabe |
 |---|---|
 | **Jeden Tag 9:00** | Zeitplan-Trigger (Cron `0 9 * * *`) |
-| **KPI holen** | `GET /api/sales-orders/kpi`: Kennzahlen der letzten 30 Tage mit Vorperiodenvergleich |
-| **Auswertung holen** | `GET /api/sales-orders/summary`: Top-Kunden |
-| **Produkte holen** | `GET /api/sales-orders/products`: Top-10-Produkte |
-| **Prompt bauen** | Code-Knoten: fasst die drei Antworten zusammen und baut einen deutschen Prompt (max. 8 Zeilen, reiner Text) |
-| **OpenRouter fasst zusammen** | `POST https://openrouter.ai/api/v1/chat/completions` mit dem Modell `google/gemini-2.5-flash-lite` |
-| **Telegram senden** | Versand des Berichts („📊 SAP Tagesbericht“) |
+| **KPI holen** | `GET /api/sales-orders/kpi?date_to=<gestern>`: Auftragseingang der 30 Tage bis gestern mit Vorperiodenvergleich |
+| **Briefing holen** | `GET /api/briefing`: Monat bis Stichtag, Auftragsbestand, Großaufträge, Top-3-Kunden mit Konzentration, neue und inaktive Kunden (gleicher Stichtag und gleiche Währung wie die KPI) |
+| **Produkte holen** | `GET /api/sales-orders/products`: Top-Produkte für denselben Zeitraum |
+| **Bericht vorbereiten** | Code-Knoten: baut den Bericht selbst (deutsche Zahlenformate, Mio.-Angaben, ▲/▼ mit 🟢/🔴, Anteile in %) und den Prompt für die Einschätzung |
+| **OpenRouter Einschätzung** | `POST https://openrouter.ai/api/v1/chat/completions` (`google/gemini-2.5-flash-lite`): höchstens 3 Sätze mit wichtigster Veränderung, Risiko und Empfehlung |
+| **Nachricht bauen** | Code-Knoten: hängt die Einschätzung an; fällt OpenRouter aus, wird der Bericht trotzdem verschickt |
+| **Telegram senden** | Versand als HTML-Nachricht (fett, Emojis) |
 
-Der Bericht enthält Nettowert, Anzahl und Veränderung gegenüber der Vorperiode in %, die Top-3-Kunden, die Top-3-Produkte und Auffälligkeiten wie Liefersperren.
+Die Zahlen stammen direkt aus dem Code-Knoten und nicht aus dem KI-Modell. So kann sich das Modell nicht verrechnen; es liefert nur die Einschätzung.
+
+| Abschnitt | Berechnung |
+|---|---|
+| **Monat bis Stichtag** | 1. des Monats bis gestern im Vergleich zu denselben Tagen im Vormonat (am Monatsersten: der erste Tag) |
+| **Auftragsbestand** | Aufträge mit Status „Offen“ oder „In Bearbeitung“, die in den letzten 90 Tagen angelegt wurden (ältere offene Testaufträge der Sandbox werden ausgeblendet) |
+| **Großaufträge** | Aufträge des Stichtags ab 100.000 (Schwelle im Knoten „Briefing holen“ über `large_from` änderbar) |
+| **Abhängigkeit** | Anteil der drei größten Kunden am Auftragseingang der 30 Tage: unter 40 % 🟢 gering, ab 40 % 🟡 mittel, ab 60 % 🔴 hoch |
+| **Neue Kunden** | bestellen in den letzten 30 Tagen, aber im Jahr davor nicht |
+| **Inaktive Kunden** | haben in den 90 Tagen davor bestellt, in den letzten 30 Tagen aber nicht |
+
+Beispiel:
+
+```
+📊 SAP Tagesbericht · Stand 01.12.2026
+Alle Beträge in USD
+
+Auftragseingang 30 Tage (02.11.–01.12., Vergleich 03.10.–01.11.)
+💰 Nettowert: 81,8 Mio. USD 🔴 ▼ 25,2 %
+🧾 Aufträge: 2.294 🔴 ▼ 25,3 %
+📦 Ø Auftragswert: 35.665 USD ➖ +0,2 %
+⛔ Liefersperren: 0 (Vorperiode 0)
+
+Monat bis Stichtag (01.12.–01.12. vs. 01.11.–01.11.)
+📅 2,5 Mio. USD 🔴 ▼ 16,6 % · 78 Aufträge
+
+Auftragsbestand (nicht abgeschlossen, angelegt seit 03.09.)
+📋 211,0 Mio. USD in 5.699 Aufträgen (0 offen, 5.699 in Bearbeitung)
+
+Großaufträge am 01.12. (ab 100.000 USD): 7
+🔔 US Specialty Cycles 17 – 243.250 USD (Nr. 549787)
+🔔 CA Specialty Cycles 2 – 201.550 USD (Nr. 549786)
+   … (insgesamt 7; höchstens 5 werden aufgelistet)
+
+Top-Kunden (30 Tage)
+1. CA Specialty Cycles 4 – 6,6 Mio. USD (8,1 %)
+2. US Specialty Cycles 3 – 6,2 Mio. USD (7,5 %)
+3. CA Specialty Cycles 5 – 6,1 Mio. USD (7,5 %)
+⚖️ Top 3 = 23,1 % des Auftragseingangs · Abhängigkeit 🟢 gering
+
+Top-Produkte (30 Tage)
+1. Racing Bike R300 – 20,6 Mio. USD (25,1 %)
+2. M550 BIKE – 14,2 Mio. USD (17,3 %)
+3. M525 BIKE – 10,8 Mio. USD (13,2 %)
+
+Kunden
+🆕 Neu (erste Bestellung seit über einem Jahr): keine
+💤 Seit 30 Tagen ohne Bestellung: keine
+
+💡 Einschätzung
+(2–3 Sätze vom KI-Modell)
+```
 
 ### Einrichten
 
@@ -124,6 +176,7 @@ Die Abfragen haben ein Timeout von 60 Sekunden, weil die Auswertungen bis zu 5.0
 | `GET /api/sales-orders/products` (gleiche Filter wie die Liste) | Top 10 Produkte nach Nettowert (neueste 5.000 passende Positionen) |
 | `GET /api/sales-orders/export.csv` (gleiche Filter wie die Liste) | CSV-Download (bis zu 5.000 Aufträge) |
 | `GET /api/sales-orders/kpi` (gleiche Filter wie die Liste) | Kennzahlen des Zeitraums und der Vorperiode (ohne Datum: letzte 30 Tage) |
+| `GET /api/briefing?ref=JJJJ-MM-TT&currency=USD&large_from=100000` | Kennzahlen für den Tagesbericht (Stichtag standardmäßig gestern): Monat bis Stichtag, Auftragsbestand, Großaufträge, Kundenkonzentration, neue und inaktive Kunden. Grundlage: Aufträge der letzten 120 Tage (max. 20.000) |
 | `GET /api/sales-orders/summary` (gleiche Filter wie die Liste) | Auswertung der neuesten 5.000 passenden Aufträge nach Tag/Monat und Kunde (mit Namen) |
 
 ## Technologien
@@ -166,32 +219,33 @@ echo BACKEND_URL=http://localhost:8001 > .env.local
 
 ### 3. Automatisch starten (optional)
 
-**Backend als systemd-Dienst** (läuft ab dem Systemstart, auch ohne Anmeldung; wichtig für den n8n-Tagesbericht). Datei `~/.config/systemd/user/sap-backend.service`:
+**Backend als systemd-Dienst** (läuft ab dem Systemstart, auch ohne Anmeldung; wichtig für den n8n-Tagesbericht). Datei `/etc/systemd/system/sap-backend.service`:
 
 ```ini
 [Unit]
-Description=SAP Business Partners Dashboard - FastAPI-Backend (Port 8001)
+Description=SAP Dashboard Backend
 After=network-online.target
+Wants=network-online.target
 
 [Service]
-WorkingDirectory=%h/projekte/SAP/backend
-ExecStart=%h/projekte/SAP/backend/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8001
-Restart=on-failure
+User=yuichiro
+WorkingDirectory=/home/yuichiro/projekte/SAP/backend
+ExecStart=/home/yuichiro/projekte/SAP/backend/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8001
+Restart=always
 RestartSec=5
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
 ```
 
 ```bash
-systemctl --user daemon-reload
-systemctl --user enable --now sap-backend.service
-loginctl enable-linger $USER          # Dienst auch ohne Anmeldung starten
-journalctl --user -u sap-backend -f   # Logs ansehen
-systemctl --user restart sap-backend  # nach Code-Änderungen neu starten
+sudo systemctl daemon-reload
+sudo systemctl enable --now sap-backend.service
+journalctl -u sap-backend -f          # Logs ansehen
+sudo systemctl restart sap-backend    # nach Code-Änderungen neu starten (sonst läuft der alte Code weiter)
 ```
 
-Pfade und Port an die eigene Umgebung anpassen (hier: virtuelle Umgebung in `backend/.venv`, Port 8001 wie in `frontend/.env.local`).
+Benutzer, Pfade und Port an die eigene Umgebung anpassen (hier: virtuelle Umgebung in `backend/.venv`, Port 8001 wie in `frontend/.env.local`).
 
 **Frontend als VS-Code-Task:** `.vscode/tasks.json` startet `npm run dev` automatisch beim Öffnen des Ordners. Beim ersten Mal fragt VS Code, ob automatische Tasks erlaubt sind („Allow Automatic Tasks“ bzw. Befehl *Tasks: Manage Automatic Tasks*). Danach genügt es, den Ordner zu öffnen und [http://localhost:5173](http://localhost:5173) aufzurufen.
 

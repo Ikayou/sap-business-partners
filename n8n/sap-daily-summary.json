@@ -23,7 +23,7 @@
     },
     {
       "parameters": {
-        "url": "http://172.18.0.1:8001/api/sales-orders/kpi",
+        "url": "=http://172.18.0.1:8001/api/sales-orders/kpi?date_to={{ $now.minus({ days: 1 }).toFormat('yyyy-MM-dd') }}",
         "options": {
           "timeout": 60000
         }
@@ -39,13 +39,13 @@
     },
     {
       "parameters": {
-        "url": "http://172.18.0.1:8001/api/sales-orders/summary",
+        "url": "=http://172.18.0.1:8001/api/briefing?ref={{ $('KPI holen').first().json.current.to }}&currency={{ $('KPI holen').first().json.currency }}&large_from=100000",
         "options": {
-          "timeout": 60000
+          "timeout": 120000
         }
       },
       "id": "67b636e9-c3c6-4597-96b1-434afe915e20",
-      "name": "Auswertung holen",
+      "name": "Briefing holen",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
@@ -55,7 +55,7 @@
     },
     {
       "parameters": {
-        "url": "http://172.18.0.1:8001/api/sales-orders/products",
+        "url": "=http://172.18.0.1:8001/api/sales-orders/products?date_from={{ $('KPI holen').first().json.current.from }}&date_to={{ $('KPI holen').first().json.current.to }}&currency={{ $('KPI holen').first().json.currency }}",
         "options": {
           "timeout": 60000
         }
@@ -71,10 +71,10 @@
     },
     {
       "parameters": {
-        "jsCode": "const kpi = $('KPI holen').first().json;\nconst summary = $('Auswertung holen').first().json;\nconst products = $('Produkte holen').first().json;\n\nconst data = {\n  kpi,\n  topCustomers: summary.byCustomer,\n  topProducts: products.items,\n};\n\nconst prompt = `Du bist Assistent für einen SAP-Vertriebsbericht. Fasse die folgenden Daten auf Deutsch in höchstens 8 Zeilen zusammen: Kennzahlen (Nettowert, Anzahl, Veränderung gegenüber der Vorperiode in %), Top-3-Kunden, Top-3-Produkte und Auffälligkeiten (z. B. Liefersperren). Nur reiner Text, kein Markdown.\\n\\n${JSON.stringify(data)}`;\n\nreturn [{ json: { prompt } }];"
+        "jsCode": "const kpi = $('KPI holen').first().json;\nconst products = $('Produkte holen').first().json;\nconst b = $('Briefing holen').first().json;\n\nconst cur = kpi.currency;\nconst nf = (v, d = 0) => v.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });\nconst money = (v) => Math.abs(v) >= 1e6 ? `${nf(v / 1e6, 1)} Mio. ${cur}` : `${nf(v)} ${cur}`;\nconst date = (iso) => iso.split('-').reverse().join('.');\nconst short = (iso) => date(iso).slice(0, 6);                       // 01.12.\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst change = (now, before, upIsBad = false) => {\n  if (!before) return '';\n  const p = (now - before) / before * 100;\n  if (Math.abs(p) < 1) return ` ➖ ${p < 0 ? '−' : '+'}${nf(Math.abs(p), 1)} %`; // < 1 %: neutral\n  const good = (p > 0) !== upIsBad;\n  return ` ${good ? '🟢' : '🔴'} ${p > 0 ? '▲' : '▼'} ${nf(Math.abs(p), 1)} %`;\n};\nconst MAX = 5;  // höchstens so viele Einträge pro Liste\nconst more = (count) => count > MAX ? `\\n   … und ${count - MAX} weitere` : '';\n\nconst c = kpi.current, v = kpi.previous;\nconst L = [];\nL.push(`📊 <b>SAP Tagesbericht</b> · Stand ${date(b.refDate)}`);\nL.push(`Alle Beträge in ${cur}`);\n\n// Auftragseingang 30 Tage\nL.push('');\nL.push(`<b>Auftragseingang ${kpi.days} Tage</b> (${short(c.from)}–${short(c.to)}, Vergleich ${short(v.from)}–${short(v.to)})`);\nL.push(`💰 Nettowert: <b>${money(c.total)}</b>${change(c.total, v.total)}`);\nL.push(`🧾 Aufträge: <b>${nf(c.count)}</b>${change(c.count, v.count)}`);\nL.push(`📦 Ø Auftragswert: <b>${money(c.average)}</b>${change(c.average, v.average)}`);\nL.push(`⛔ Liefersperren: <b>${nf(c.blocked)}</b> (Vorperiode ${nf(v.blocked)})${c.blocked > v.blocked ? ' 🔴' : ''}`);\n\n// Monat bis gestern\nconst m = b.monthToDate;\nL.push('');\nL.push(`<b>Monat bis Stichtag</b> (${short(m.current.from)}–${short(m.current.to)} vs. ${short(m.previous.from)}–${short(m.previous.to)})`);\nL.push(`📅 <b>${money(m.current.total)}</b>${change(m.current.total, m.previous.total)} · ${nf(m.current.count)} Aufträge`);\n\n// Auftragsbestand\nconst bl = b.backlog;\nL.push('');\nL.push(`<b>Auftragsbestand</b> (nicht abgeschlossen, angelegt seit ${short(bl.from)})`);\nL.push(`📋 <b>${money(bl.total)}</b> in ${nf(bl.count)} Aufträgen (${nf(bl.open)} offen, ${nf(bl.inProcess)} in Bearbeitung)`);\nif (bl.blocked) L.push(`⛔ davon ${nf(bl.blocked)} mit Liefersperre 🔴`);\n\n// Großaufträge\nconst lg = b.largeOrders;\nL.push('');\nL.push(`<b>Großaufträge am ${short(b.refDate)}</b> (ab ${money(lg.threshold)}): ${lg.count ? nf(lg.count) : 'keine'}`);\nlg.items.slice(0, MAX).forEach((o) => L.push(`🔔 ${esc(o.name)} – ${money(o.amount)} (Nr. ${esc(o.id)})`));\nif (lg.count) L[L.length - 1] += more(lg.count);\n\n// Top-Kunden und Konzentration\nconst k = b.concentration;\nconst level = k.top3Share >= 60 ? '🔴 hoch' : k.top3Share >= 40 ? '🟡 mittel' : '🟢 gering';\nL.push('');\nL.push(`<b>Top-Kunden</b> (${kpi.days} Tage)`);\nk.top3.forEach((x, i) => {\n  const share = x.share ?? (c.total ? x.total / c.total * 100 : 0);\n  L.push(`${i + 1}. ${esc(x.name)} – ${money(x.total)} (${nf(share, 1)} %)`);\n});\nL.push(`⚖️ Top 3 = ${nf(k.top3Share, 1)} % des Auftragseingangs · Abhängigkeit ${level}`);\n\n// Top-Produkte\nL.push('');\nL.push(`<b>Top-Produkte</b> (${kpi.days} Tage)`);\nproducts.items.slice(0, 3).forEach((p, i) => {\n  const share = products.sum ? ` (${nf(p.amount / products.sum * 100, 1)} %)` : '';\n  L.push(`${i + 1}. ${esc(p.text || p.material)} – ${money(p.amount)}${share}`);\n});\n\n// Neue und inaktive Kunden\nconst nc = b.newCustomers, ic = b.inactiveCustomers;\nL.push('');\nL.push('<b>Kunden</b>');\nL.push(`🆕 Neu (erste Bestellung seit über einem Jahr): ${nc.count ? nf(nc.count) : 'keine'}`);\nnc.items.slice(0, MAX).forEach((x) => L.push(`   • ${esc(x.name)} – ${money(x.total)} (seit ${short(x.firstOrder)})`));\nif (nc.count) L[L.length - 1] += more(nc.count);\nL.push(`💤 Seit ${ic.inactiveDays} Tagen ohne Bestellung: ${ic.count ? nf(ic.count) : 'keine'}`);\nic.items.slice(0, MAX).forEach((x) => L.push(`   • ${esc(x.name)} – letzte Bestellung ${short(x.lastOrder)}, zuvor ${money(x.previousTotal)} in 90 Tagen`));\nif (ic.count) L[L.length - 1] += more(ic.count);\n\nif (c.truncated || v.truncated || b.basis.truncated) {\n  L.push('');\n  L.push('<i>Hinweis: Wegen der Datenmenge beruhen einige Werte nur auf einem Teil der Aufträge.</i>');\n}\n\nconst facts = L.join('\\n').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');\nconst prompt = `Du bist Controller und schreibst für die Geschäftsführung. Hier ist der heutige Vertriebsbericht aus SAP:\\n\\n${facts}\\n\\nSchreibe auf Deutsch eine Einschätzung in höchstens 3 kurzen Sätzen: die wichtigste Veränderung, ein mögliches Risiko (z. B. Abhängigkeit von wenigen Kunden, inaktive Kunden, Liefersperren) und eine konkrete Empfehlung. Erfinde keine Ursachen, die nicht aus den Daten hervorgehen. Wiederhole nicht alle Zahlen. Nur reiner Text, kein Markdown.`;\n\nreturn [{ json: { report: L.join('\\n'), prompt } }];\n"
       },
       "id": "4b2041fa-6055-49a3-8c8a-2af7608d3903",
-      "name": "Prompt bauen",
+      "name": "Bericht vorbereiten",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
@@ -90,24 +90,39 @@
         "genericAuthType": "httpBearerAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ model: 'google/gemini-2.5-flash-lite', max_tokens: 800, messages: [{ role: 'user', content: $json.prompt }] }) }}",
+        "jsonBody": "={{ JSON.stringify({ model: 'google/gemini-2.5-flash-lite', max_tokens: 400, messages: [{ role: 'user', content: $json.prompt }] }) }}",
         "options": {}
       },
       "id": "3b39c20c-88a3-4523-9a99-2a64fe75866e",
-      "name": "OpenRouter fasst zusammen",
+      "name": "OpenRouter Einschätzung",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
         -112,
+        -16
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const report = $('Bericht vorbereiten').first().json.report;\nconst ai = $json.choices?.[0]?.message?.content?.trim();\nconst esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst text = ai\n  ? `${report}\\n\\n💡 <b>Einschätzung</b>\\n${esc(ai)}`\n  : `${report}\\n\\n<i>(KI-Einschätzung nicht verfügbar)</i>`;\n\nreturn [{ json: { text } }];\n"
+      },
+      "id": "5e7d2c1a-8b3f-4c6e-9a1d-2f4b6c8e0a13",
+      "name": "Nachricht bauen",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        112,
         -16
       ]
     },
     {
       "parameters": {
         "chatId": "HIER_CHAT_ID_EINTRAGEN",
-        "text": "=📊 SAP Tagesbericht\n\n{{ $json.choices[0].message.content }}",
+        "text": "={{ $json.text }}",
         "additionalFields": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "parse_mode": "HTML"
         }
       },
       "id": "c4c6674b-12d0-4405-98cc-9c5e608f6b38",
@@ -115,7 +130,7 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        112,
+        336,
         -16
       ],
       "webhookId": "dccf12fa-39ab-4ac4-8e71-2055e7cdaaf0"
@@ -138,14 +153,14 @@
       "main": [
         [
           {
-            "node": "Auswertung holen",
+            "node": "Briefing holen",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Auswertung holen": {
+    "Briefing holen": {
       "main": [
         [
           {
@@ -160,25 +175,36 @@
       "main": [
         [
           {
-            "node": "Prompt bauen",
+            "node": "Bericht vorbereiten",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Prompt bauen": {
+    "Bericht vorbereiten": {
       "main": [
         [
           {
-            "node": "OpenRouter fasst zusammen",
+            "node": "OpenRouter Einschätzung",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "OpenRouter fasst zusammen": {
+    "OpenRouter Einschätzung": {
+      "main": [
+        [
+          {
+            "node": "Nachricht bauen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nachricht bauen": {
       "main": [
         [
           {
