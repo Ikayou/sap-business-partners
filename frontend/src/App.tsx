@@ -3,7 +3,7 @@ import {
   Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 
-const API = "http://localhost:8000/api";
+const API = "/api"; // wird vom Vite-Dev-Server an das Backend weitergeleitet (vite.config.ts)
 
 type BusinessPartner = { id: string; name: string; category: string };
 type Detail = {

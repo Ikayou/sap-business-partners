@@ -154,7 +154,15 @@ npm install
 npm run dev
 ```
 
-Anschließend [http://localhost:5173](http://localhost:5173) öffnen. (CORS im Backend ist auf diesen Port eingestellt.)
+Anschließend [http://localhost:5173](http://localhost:5173) öffnen.
+
+Der Vite-Dev-Server leitet alle Anfragen an `/api` an das Backend weiter (Proxy in `vite.config.ts`). Der Browser spricht also nur mit Port 5173. Läuft das Backend nicht auf Port 8000 (z. B. weil der Port belegt ist), die Adresse in `frontend/.env.local` eintragen (wird nicht eingecheckt) und `npm run dev` neu starten:
+
+```bash
+echo BACKEND_URL=http://localhost:8001 > .env.local
+```
+
+**Entwicklung auf einem entfernten Server (SSH / VS Code Remote):** Es reicht, Port **5173** weiterzuleiten. Port 8000 bzw. 8001 muss nicht weitergeleitet werden, weil der Proxy auf dem Server selbst zum Backend verbindet.
 
 ## Hinweise
 
