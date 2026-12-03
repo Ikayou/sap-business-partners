@@ -17,7 +17,11 @@ Kleines Portfolio-Projekt: Eine React-Oberfläche zeigt Geschäftspartner und Au
 - **CSV-Export** der gefilterten Auftragsliste (Excel-tauglich)
 - **Verknüpfte Bereiche**: Partner, Aufträge und Auswertung hängen zusammen (siehe unten)
 - **SQL-Analysen mit PostgreSQL**: nächtlicher Sync der SAP-Aufträge in eine eigene Datenbank; Trend mit Vorjahr, ABC-, RFM- und Kohortenanalyse, täglicher Verlauf des Auftragsbestands (siehe [unten](#sql-analysen-postgresql))
-- **Automatischer Tagesbericht mit n8n**: KI-Zusammenfassung der Kennzahlen jeden Morgen per Telegram (siehe [unten](#automatischer-tagesbericht-n8n))
+- **Automatischer Tagesbericht mit n8n**: KI-Zusammenfassung der Kennzahlen jeden Morgen per Telegram, die automatische Auswertung für die Geschäftsführung (siehe [unten](#automatischer-tagesbericht-n8n))
+- **Einkauf & Auftragsabwicklung** (siehe [unten](#einkauf--auftragsabwicklung)):
+  - **Materialbedarfsplanung im Einkauf**: Netto-Bedarf aus offenen Aufträgen, Bestand und Bestellungen, zweistufige Stücklistenauflösung, Reichweite und Status
+  - **Automatischer Versand von Anzahlungsrechnungen**: n8n erzeugt für neue Großaufträge eine Anzahlungsrechnung als PDF und verschickt sie per E-Mail
+  - **Unterlagen für die Montageplanung**: PDF je Auftrag mit Stückliste, Materialverfügbarkeit und Checkliste
 
 ### Verknüpfung der Bereiche
 
@@ -63,7 +67,7 @@ Technisch teilen sich die Bereiche einen gemeinsamen Filter-Zustand in `App.tsx`
 - **Filter nach Zeitraum** (Von/Bis, inklusive), **nach Kundenname** (mit 0,4 s Verzögerung, damit nicht bei jedem Tastendruck SAP abgefragt wird) und **nach Status** (Offen / In Bearbeitung / Abgeschlossen). Bei jeder Filteränderung springt die Ansicht zurück auf Seite 1.
 - Beide Filter laufen **auf dem SAP-Server** (`$filter`), nicht im Browser
 - Markierung „Liefersperre“ bei Aufträgen mit Lieferblock
-- Klick auf einen Auftrag zeigt die **Positionen** (Kopf → Position, `to_Item`)
+- Klick auf einen Auftrag zeigt die **Positionen** (Kopf → Position, `to_Item`) und den Link **„Montageunterlagen (PDF)“**
 
 So funktioniert der Kundenname-Filter: Aufträge enthalten nur die Kundennummer (`SoldToParty`). Das Backend sucht zuerst die passenden Geschäftspartner über den Namen und filtert dann die Aufträge nach diesen Nummern. Die Namen der Treffer werden für die Anzeige wieder aufgelöst.
 
@@ -172,6 +176,7 @@ SAP OData ──(sync.py, nachts)──▶ PostgreSQL ──(SQL)──▶ FastA
 - **Erstimport**: die letzten 24 Monate, monatsweise (Aufträge + Positionen). Ein abgebrochener Import wird beim nächsten Start fortgesetzt (`sap.initial_load`). Aktuell ca. 108.000 Aufträge in gut einer Minute.
 - **Delta**: danach nur Aufträge, deren `LastChangeDateTime` nach dem letzten Stand liegt (mit einem Tag Sicherheitsabstand). Aufträge werden per `INSERT … ON CONFLICT DO UPDATE` aktualisiert, ihre Positionen ersetzt.
 - **Kunden**: Namen neuer Auftraggeber aus `API_BUSINESS_PARTNER`.
+- **Stammdaten für Werk 1710** (Materialien der Aufträge der letzten 120 Tage): Stücklisten (`API_BILL_OF_MATERIAL_SRV`), frei verwendbarer Bestand (`API_MATERIAL_STOCK_SRV`) und offene Bestellpositionen (`API_PURCHASEORDER_PROCESS_SRV`). Sie werden bei jedem Lauf vollständig ersetzt (ca. 20 Sekunden).
 - **Momentaufnahme**: jeden Tag Auftragsbestand, Eingang der letzten 30 Tage und aktive Kunden in `sap.daily_snapshot` sowie das RFM-Segment jedes Kunden in `sap.rfm_snapshot` – Werte, die SAP nicht rückwirkend liefert.
 - Jeder Lauf wird in `sap.sync_run` protokolliert (Dauer, Anzahl, Fehler).
 
@@ -198,6 +203,57 @@ SAP OData ──(sync.py, nachts)──▶ PostgreSQL ──(SQL)──▶ FastA
 
 Hinweise zu den Sandbox-Daten: Es gibt nur rund 60 Kunden, die meisten bestellen täglich. Deshalb gibt es kaum Kohorten (Neukunden), und Kunden, die schon im ersten Datenmonat bestellt haben, zählen als Bestandskunden. Der laufende Monat wird im Trend nicht mit dem Vorjahr verglichen.
 
+## Einkauf & Auftragsabwicklung
+
+Drei typische Prozesse eines Fertigungsunternehmens, umgesetzt auf den SAP-Daten. Die SAP-Sandbox ist schreibgeschützt: Belege (Anzahlungsrechnungen) werden deshalb von der App erzeugt und in PostgreSQL geführt. Alle PDFs sind als Demo gekennzeichnet.
+
+### Materialbedarfsplanung im Einkauf
+
+Bereich „Einkauf & Auftragsabwicklung → Bedarfsplanung“ (`GET /api/purchasing/mrp?days=90`), eine SQL-Abfrage mit mehreren CTEs:
+
+1. **Bruttobedarf**: Mengen der offenen Kundenauftragspositionen (Status Offen/In Bearbeitung) im Planungshorizont
+2. **Nettobedarf Stufe 1** = Bruttobedarf − Lagerbestand − offene Bestellungen (nicht unter 0). Erzeugnisse mit Stückliste → **Fertigung**, ohne Stückliste (Handelsware) → **Einkauf**
+3. **Stufe 2**: Der Nettobedarf der Erzeugnisse wird über die Stückliste in Komponenten aufgelöst (Menge ÷ Basismenge) und erneut gegen Bestand und Bestellungen gerechnet → **Bestellvorschläge**
+4. **Reichweite** = (Bestand + Bestellt) ÷ Tagesverbrauch der letzten 90 Tage; Status **Fehlmenge** / **Knapp** (< 30 Tage) / **OK** / **Überbestand** (> 365 Tage)
+
+Vereinfachungen gegenüber SAP-MRP: keine Termine, Losgrößen, Sicherheitsbestände oder Wiederbeschaffungszeiten; als offene Bestellmenge zählt die Bestellmenge nicht vollständig gelieferter Positionen.
+
+### Automatischer Versand von Anzahlungsrechnungen
+
+```
+n8n (werktags 9:15) ──POST /api/down-payments/run──▶ Backend: neue Großaufträge ≥ 200.000 ohne Anzahlungsrechnung
+        │                                             → Rechnung AZ-JJJJ-NNNNN (30 %, fällig in 14 Tagen) in PostgreSQL
+        ├── je Rechnung: GET /api/down-payments/{nr}.pdf   (PDF mit fpdf2, Adresse live aus SAP)
+        ├── E-Mail (SMTP) mit PDF-Anhang
+        └── POST /api/down-payments/{nr}/sent              (Versand wird protokolliert)
+```
+
+- **Idempotent**: Ein Auftrag bekommt nie zwei Anzahlungsrechnungen (`UNIQUE` auf `sales_order`, `ON CONFLICT DO NOTHING`), auch wenn der Workflow mehrfach läuft. Die Nummern kommen aus einer Sequenz.
+- **Geschützt**: Schreibende Aufrufe brauchen den Header `X-Automation-Token` (Wert `AUTOMATION_TOKEN` aus `backend/.env`, Vergleich mit `secrets.compare_digest`). Ohne gesetzten Token sind sie gesperrt.
+- Pro Lauf höchstens 5 Rechnungen (`limit`), damit ein Fehler nicht viele E-Mails auslöst. In der Demo geht die E-Mail an die eigene Adresse.
+- Im Frontend (Tab „Anzahlungsrechnungen“) stehen die erzeugten Rechnungen mit Versandstatus und PDF sowie die Kandidaten für den nächsten Lauf.
+- In einem echten System käme die Anzahlungsanforderung aus SAP (Fakturaart FAZ, in der Sandbox lesbar über `API_BILLING_DOCUMENT_SRV`) und das PDF aus der Ausgabesteuerung.
+
+![Anzahlungsrechnung (PDF)](docs/screenshot-anzahlung.png)
+
+Workflow einrichten: `n8n/sap-anzahlungsrechnungen.json` importieren, ein Credential **Header Auth** (Name `X-Automation-Token`, Wert = `AUTOMATION_TOKEN`) den Knoten „Rechnungen anlegen“ und „Als versendet markieren“ zuweisen, ein **SMTP**-Credential anlegen (Gmail: `smtp.gmail.com`, Port 465, SSL, App-Passwort), `HIER_EMAIL_EINTRAGEN` (Absender und Empfänger) ersetzen und den Workflow veröffentlichen (Publish).
+
+### Unterlagen für die Montageplanung
+
+`GET /api/assembly/{auftrag}.pdf` (Link „Montageunterlagen (PDF)“ in den Auftragspositionen): Auftragskopf, Positionen und Lieferadresse kommen live aus SAP, Stückliste und Bestand aus PostgreSQL. Je Position werden die Komponenten mit Bedarf, Bestand und Verfügbarkeit („ok“ / „FEHLT n“) aufgelistet, dazu eine Abhak-Spalte, die Arbeitsschritte (Bereitstellung, Montage, Prüfung, Versand) und ein Hinweis auf Fehlteile. Handelswaren ohne Stückliste werden direkt kommissioniert.
+
+![Montageunterlagen (PDF)](docs/screenshot-montage.png)
+
+| Endpunkt | Beschreibung |
+|---|---|
+| `GET /api/purchasing/mrp?days=90&tight_days=30&excess_days=365` | Bedarfsplanung (Fertigung / Einkauf) mit SQL |
+| `GET /api/down-payments` | Erzeugte Anzahlungsrechnungen mit Versandstatus |
+| `GET /api/down-payments/candidates?min_amount=200000&days=3` | Aufträge, die beim nächsten Lauf eine Rechnung bekämen |
+| `POST /api/down-payments/run?min_amount=200000&rate=30&days=3&limit=5` | Rechnungen anlegen (Token) |
+| `GET /api/down-payments/{nr}.pdf` | Anzahlungsrechnung als PDF |
+| `POST /api/down-payments/{nr}/sent` | Versand protokollieren, Body `{"to": "..."}` (Token) |
+| `GET /api/assembly/{auftrag}.pdf` | Montageunterlagen als PDF |
+
 ## Tests und CI
 
 ```bash
@@ -206,7 +262,7 @@ cd backend
 .venv/bin/python -m pytest -v
 ```
 
-- **18 Tests** in [`backend/tests/`](backend/tests/): ABC-Klassen, RFM-Segmente, Vorjahresvergleich und gleitender Durchschnitt, Kohorten, Tagesbericht (Kennzahlen, neue/inaktive Kunden, Segmentwechsel, Warnungen), Upsert im Sync, Snapshot sowie Hilfsfunktionen (Datum, CSV-Injection).
+- **23 Tests** in [`backend/tests/`](backend/tests/): ABC-Klassen, RFM-Segmente, Vorjahresvergleich und gleitender Durchschnitt, Kohorten, Tagesbericht (Kennzahlen, neue/inaktive Kunden, Segmentwechsel, Warnungen), Upsert im Sync, Snapshot, Bedarfsplanung (zweistufig), Anzahlungsrechnungen (Token, Idempotenz, PDF, Versand) sowie Hilfsfunktionen (Datum, CSV-Injection).
 - Die Tests laufen gegen eine eigene Datenbank **`sap_test`**, die bei jedem Lauf neu aufgebaut und mit kleinen, bekannten Daten gefüllt wird. Die echten Daten werden nicht berührt; SAP wird nicht aufgerufen.
 - **GitHub Actions** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) führt bei jedem Push die Backend-Tests mit einem PostgreSQL-Service-Container sowie Lint und Build des Frontends aus.
 
@@ -243,11 +299,11 @@ cd backend
 ## Technologien
 
 - **Frontend:** React 19, TypeScript, Vite, Recharts
-- **Backend:** Python, FastAPI, requests, python-dotenv, psycopg 3
+- **Backend:** Python, FastAPI, requests, python-dotenv, psycopg 3, fpdf2 (PDF)
 - **Datenbank:** PostgreSQL 16 (Docker Compose)
 - **Tests & CI:** pytest, GitHub Actions
-- **Automatisierung:** n8n, OpenRouter (Gemini 2.5 Flash Lite), Telegram
-- **Datenquelle:** SAP API Business Hub Sandbox (`API_BUSINESS_PARTNER`, `API_SALES_ORDER_SRV`)
+- **Automatisierung:** n8n, OpenRouter (Gemini 2.5 Flash Lite), Telegram, E-Mail (SMTP)
+- **Datenquelle:** SAP API Business Hub Sandbox (`API_BUSINESS_PARTNER`, `API_SALES_ORDER_SRV`, `API_BILL_OF_MATERIAL_SRV`, `API_MATERIAL_STOCK_SRV`, `API_PURCHASEORDER_PROCESS_SRV`)
 
 ## Starten
 
@@ -269,6 +325,12 @@ cp .env.example .env                 # POSTGRES_DB, POSTGRES_USER, POSTGRES_PASS
 docker compose up -d                 # PostgreSQL auf 127.0.0.1:5433, Schema wird automatisch angelegt
 echo "DATABASE_URL=postgresql://<benutzer>:<passwort>@127.0.0.1:5433/<datenbank>" >> backend/.env
 cd backend && .venv/bin/python sync.py   # Erstimport (ca. 1–2 Minuten), danach nur noch Delta
+```
+
+Für die Anzahlungsrechnungen (n8n) zusätzlich einen zufälligen Token in `backend/.env` eintragen:
+
+```bash
+echo "AUTOMATION_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> backend/.env
 ```
 
 Nächtlicher Sync per Cron (`crontab -e`):

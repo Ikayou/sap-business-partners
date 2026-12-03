@@ -1,0 +1,185 @@
+{
+  "name": "SAP Anzahlungsrechnungen",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "15 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "name": "Werktags 9:15",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "b1f0c1a0-0001-4000-8000-000000000001"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://172.18.0.1:8001/api/down-payments/run?min_amount=200000&rate=30&days=3&limit=5",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "Rechnungen anlegen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "b1f0c1a0-0001-4000-8000-000000000002",
+      "notes": "Credential: Header Auth, Name X-Automation-Token, Wert = AUTOMATION_TOKEN aus backend/.env"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      },
+      "name": "Je Rechnung",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "id": "b1f0c1a0-0001-4000-8000-000000000003"
+    },
+    {
+      "parameters": {
+        "url": "=http://172.18.0.1:8001{{ $json.pdfPath }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "PDF holen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "b1f0c1a0-0001-4000-8000-000000000004"
+    },
+    {
+      "parameters": {
+        "fromEmail": "HIER_EMAIL_EINTRAGEN",
+        "toEmail": "HIER_EMAIL_EINTRAGEN",
+        "subject": "=Anzahlungsrechnung {{ $('Je Rechnung').item.json.invoiceNo }} zu Auftrag {{ $('Je Rechnung').item.json.salesOrder }}",
+        "emailFormat": "text",
+        "text": "=Sehr geehrte Damen und Herren,\n\nanbei erhalten Sie die Anzahlungsrechnung {{ $('Je Rechnung').item.json.invoiceNo }} zu Ihrem Auftrag {{ $('Je Rechnung').item.json.salesOrder }}.\n\nAnzahlung: {{ $('Je Rechnung').item.json.amount.toLocaleString('de-DE', { minimumFractionDigits: 2 }) }} {{ $('Je Rechnung').item.json.currency }} ({{ $('Je Rechnung').item.json.ratePct }} %)\nFällig am: {{ DateTime.fromISO($('Je Rechnung').item.json.dueDate).toFormat('dd.LL.yyyy') }}\n\nMit freundlichen Grüßen\nDemo Bike Manufacturing GmbH\n\n(Demo aus einem Portfolio-Projekt, keine echte Rechnung)",
+        "options": {
+          "attachments": "data",
+          "appendAttribution": false
+        }
+      },
+      "name": "E-Mail mit PDF",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        880,
+        0
+      ],
+      "id": "b1f0c1a0-0001-4000-8000-000000000005",
+      "notes": "SMTP-Credential (Gmail: smtp.gmail.com, Port 465, SSL, App-Passwort). Demo: an die eigene Adresse senden"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://172.18.0.1:8001/api/down-payments/{{ $('Je Rechnung').item.json.invoiceNo }}/sent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ to: $('E-Mail mit PDF').params.toEmail }) }}",
+        "options": {}
+      },
+      "name": "Als versendet markieren",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "b1f0c1a0-0001-4000-8000-000000000006"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Werktags 9:15": {
+      "main": [
+        [
+          {
+            "node": "Rechnungen anlegen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rechnungen anlegen": {
+      "main": [
+        [
+          {
+            "node": "Je Rechnung",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Je Rechnung": {
+      "main": [
+        [
+          {
+            "node": "PDF holen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF holen": {
+      "main": [
+        [
+          {
+            "node": "E-Mail mit PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "E-Mail mit PDF": {
+      "main": [
+        [
+          {
+            "node": "Als versendet markieren",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

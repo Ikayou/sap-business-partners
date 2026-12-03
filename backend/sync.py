@@ -178,6 +178,89 @@ def snapshot(conn) -> None:
     """)
 
 
+# --- Stammdaten für die Bedarfsplanung --------------------------------------------
+
+PLANT = "1710"                 # Werk der Kundenaufträge (Verkaufsorganisation 1710)
+MASTER_DAYS = 120              # Materialien aus Aufträgen dieses Zeitraums
+BOM_SERVICE = "API_BILL_OF_MATERIAL_SRV;v=0002"
+
+
+def _chunks(values: list[str], size: int = 25):
+    for i in range(0, len(values), size):
+        yield values[i:i + size]
+
+
+def _or_eq(field: str, values: list[str]) -> str:
+    return "(" + " or ".join(f"{field} eq '{v}'" for v in values) + ")"
+
+
+def _fetch_from(service: str, entity: str, params: dict) -> list[dict]:
+    rows, total = get_page(service, entity, {**params, "$top": PAGE, "$skip": 0})
+    while len(rows) < total:
+        more, _ = get_page(service, entity, {**params, "$top": PAGE, "$skip": len(rows)})
+        if not more:
+            break
+        rows += more
+    return rows
+
+
+def sync_master(conn) -> dict:
+    """Stücklisten, Bestand und offene Bestellungen für die verkauften Materialien (komplett ersetzen)."""
+    materials = [r["material"] for r in conn.execute("""
+        SELECT DISTINCT i.material FROM sap.sales_order_item i JOIN sap.sales_order o USING (sales_order)
+        WHERE o.creation_date > current_date - %s AND i.material <> '' ORDER BY 1""", (MASTER_DAYS,))]
+
+    headers, items = [], []
+    for chunk in _chunks(materials):
+        flt = f"{_or_eq('Material', chunk)} and Plant eq '{PLANT}' and BillOfMaterialVariantUsage eq '1'"
+        for h in _fetch_from(BOM_SERVICE, "MaterialBOM", {"$filter": flt, "$orderby": "Material,BillOfMaterialVariant"}):
+            if h["IsMarkedForDeletion"] or h["BillOfMaterialVariant"] != "1":
+                continue
+            headers.append((h["Material"], h["Plant"], h["BOMHeaderQuantityInBaseUnit"] or 1, h["BOMHeaderBaseUnit"]))
+        for i in _fetch_from(BOM_SERVICE, "MaterialBOMItem", {
+                "$filter": f"{_or_eq('Material', chunk)} and Plant eq '{PLANT}' and BillOfMaterialVariant eq '1'"
+                           " and BillOfMaterialItemCategory eq 'L'",
+                "$orderby": "Material,BillOfMaterialItemNodeNumber"}):
+            items.append((i["Material"], i["Plant"], i["BillOfMaterialItemNodeNumber"], i["BillOfMaterialComponent"],
+                          i["ComponentDescription"] or "", i["BillOfMaterialItemQuantity"] or 0,
+                          i["BillOfMaterialItemUnit"] or ""))
+    with_bom = {h[0] for h in headers}
+    items = [i for i in items if i[0] in with_bom]
+    components = sorted({i[3] for i in items})
+    scope = sorted(set(materials) | set(components))
+
+    stock: dict[tuple, list] = {}
+    for chunk in _chunks(scope):
+        for r in _fetch_from("API_MATERIAL_STOCK_SRV", "A_MatlStkInAcctMod", {
+                "$filter": f"{_or_eq('Material', chunk)} and Plant eq '{PLANT}' and InventoryStockType eq '01'",
+                "$select": "Material,Plant,MaterialBaseUnit,MatlWrhsStkQtyInMatlBaseUnit",
+                "$orderby": "Material,StorageLocation"}):
+            key = (r["Material"], r["Plant"])
+            stock.setdefault(key, [0.0, r["MaterialBaseUnit"]])[0] += float(r["MatlWrhsStkQtyInMatlBaseUnit"] or 0)
+
+    purchase = []
+    for chunk in _chunks(scope, 15):
+        for r in _fetch_from("API_PURCHASEORDER_PROCESS_SRV", "A_PurchaseOrderItem", {
+                "$filter": f"{_or_eq('Material', chunk)} and Plant eq '{PLANT}' and IsCompletelyDelivered eq false"
+                           " and PurchasingDocumentDeletionCode eq ''",
+                "$select": "PurchaseOrder,PurchaseOrderItem,Material,Plant,OrderQuantity,PurchaseOrderQuantityUnit",
+                "$orderby": "PurchaseOrder,PurchaseOrderItem"}):
+            # Teillieferungen liefert die API nicht: offene Menge = Bestellmenge (vereinfachend)
+            purchase.append((r["PurchaseOrder"], r["PurchaseOrderItem"], r["Material"], r["Plant"],
+                             r["OrderQuantity"] or 0, r["PurchaseOrderQuantityUnit"] or ""))
+
+    with conn.transaction():
+        conn.execute("TRUNCATE sap.bom, sap.bom_item, sap.stock, sap.purchase_order_item")
+        cur = conn.cursor()
+        cur.executemany("INSERT INTO sap.bom VALUES (%s, %s, %s, %s)", headers)
+        cur.executemany("INSERT INTO sap.bom_item VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING", items)
+        cur.executemany("INSERT INTO sap.stock VALUES (%s, %s, %s, %s)",
+                        [(m, p, round(q, 3), u) for (m, p), (q, u) in stock.items()])
+        cur.executemany("INSERT INTO sap.purchase_order_item VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                        purchase)
+    return {"boms": len(headers), "bomItems": len(items), "stock": len(stock), "purchaseItems": len(purchase)}
+
+
 def rfm_snapshot(conn) -> None:
     """RFM-Segmente für gestern speichern (je Währung), Basis: letzte 12 Monate."""
     from analytics import RFM_SQL  # gleiche Logik wie die Auswertung im Frontend
@@ -213,6 +296,8 @@ def main() -> int:
             customers = sync_customers(conn)
             snapshot(conn)
             rfm_snapshot(conn)
+            master = sync_master(conn)
+            log(f"Stammdaten: {master}")
             conn.execute("UPDATE sap.sync_run SET finished_at = now(), status = 'ok', orders = %s, items = %s, "
                          "message = %s WHERE id = %s",
                          (o1 + o2, i1 + i2, f"{customers} neue Kunden", run_id))

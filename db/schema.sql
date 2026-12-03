@@ -90,3 +90,68 @@ CREATE TABLE IF NOT EXISTS sap.rfm_snapshot (
     monetary       numeric(15,2) NOT NULL,
     PRIMARY KEY (snapshot_date, currency, customer_id)
 );
+
+-- ===== Stammdaten für die Bedarfsplanung (werden bei jedem Sync komplett ersetzt) =====
+
+-- Stücklistenkopf (API_BILL_OF_MATERIAL_SRV, Verwendung 1 = Fertigung)
+CREATE TABLE IF NOT EXISTS sap.bom (
+    material       text NOT NULL,
+    plant          text NOT NULL,
+    base_quantity  numeric(15,3) NOT NULL,     -- Mengen der Positionen beziehen sich auf diese Basismenge
+    unit           text NOT NULL,
+    PRIMARY KEY (material, plant)
+);
+
+-- Stücklistenpositionen
+CREATE TABLE IF NOT EXISTS sap.bom_item (
+    material     text NOT NULL,
+    plant        text NOT NULL,
+    item         text NOT NULL,
+    component    text NOT NULL,
+    description  text NOT NULL DEFAULT '',
+    quantity     numeric(15,3) NOT NULL,
+    unit         text NOT NULL,
+    PRIMARY KEY (material, plant, item),
+    FOREIGN KEY (material, plant) REFERENCES sap.bom ON DELETE CASCADE
+);
+
+-- Frei verwendbarer Lagerbestand je Material und Werk (API_MATERIAL_STOCK_SRV)
+CREATE TABLE IF NOT EXISTS sap.stock (
+    material  text NOT NULL,
+    plant     text NOT NULL,
+    quantity  numeric(15,3) NOT NULL,
+    unit      text NOT NULL,
+    PRIMARY KEY (material, plant)
+);
+
+-- Offene Bestellpositionen (API_PURCHASEORDER_PROCESS_SRV, noch nicht vollständig geliefert)
+CREATE TABLE IF NOT EXISTS sap.purchase_order_item (
+    purchase_order  text NOT NULL,
+    item            text NOT NULL,
+    material        text NOT NULL,
+    plant           text NOT NULL,
+    open_quantity   numeric(15,3) NOT NULL,
+    unit            text NOT NULL,
+    PRIMARY KEY (purchase_order, item)
+);
+CREATE INDEX IF NOT EXISTS purchase_order_item_material_idx ON sap.purchase_order_item (material, plant);
+
+-- ===== Anzahlungsrechnungen (von der App erzeugt; die Sandbox erlaubt kein Anlegen in SAP) =====
+
+CREATE SEQUENCE IF NOT EXISTS sap.down_payment_invoice_seq;
+
+CREATE TABLE IF NOT EXISTS sap.down_payment_invoice (
+    invoice_no     text PRIMARY KEY,                -- z. B. AZ-2026-00001
+    sales_order    text NOT NULL UNIQUE,            -- je Auftrag höchstens eine Anzahlungsrechnung
+    customer_id    text NOT NULL,
+    customer_name  text NOT NULL,
+    order_date     date NOT NULL,
+    order_amount   numeric(15,2) NOT NULL,
+    rate_pct       numeric(5,2) NOT NULL,
+    amount         numeric(15,2) NOT NULL,
+    currency       char(3) NOT NULL,
+    due_date       date NOT NULL,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    sent_at        timestamptz,
+    sent_to        text
+);

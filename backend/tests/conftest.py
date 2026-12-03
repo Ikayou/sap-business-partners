@@ -32,6 +32,7 @@ assert TEST_URL.rsplit("/", 1)[1].endswith("_test"), "Tests laufen nur gegen ein
 # Vor dem Import von db/analytics/main setzen (load_dotenv überschreibt vorhandene Werte nicht)
 os.environ["DATABASE_URL"] = TEST_URL
 os.environ.setdefault("SAP_API_KEY", "test")
+os.environ["AUTOMATION_TOKEN"] = "test-token"
 
 
 def _create_database() -> None:
@@ -58,7 +59,8 @@ def conn(database):
     from psycopg.rows import dict_row
     with psycopg.connect(database, autocommit=True, row_factory=dict_row) as c:
         c.execute("TRUNCATE sap.sales_order, sap.sales_order_item, sap.customer, sap.sync_run, "
-                  "sap.daily_snapshot, sap.rfm_snapshot, sap.initial_load CASCADE")
+                  "sap.daily_snapshot, sap.rfm_snapshot, sap.initial_load, sap.bom, sap.bom_item, sap.stock, "
+                  "sap.purchase_order_item, sap.down_payment_invoice CASCADE")
         yield c
 
 

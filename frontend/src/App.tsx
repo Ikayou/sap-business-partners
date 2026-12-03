@@ -5,6 +5,7 @@ import {
 
 import { API, fmt, money, useFetch } from "./api";
 import Analytics from "./Analytics";
+import Operations from "./Operations";
 
 type BusinessPartner = { id: string; name: string; category: string };
 type Detail = {
@@ -112,7 +113,10 @@ function OrderItems({ id }: { id: string }) {
   if (!data?.length) return <div className="detail">Keine Positionen</div>;
   return (
     <div className="detail">
-      <strong>Positionen zu Auftrag {id}</strong>
+      <strong>Positionen zu Auftrag {id}</strong>{" "}
+      <a className="doc-link" href={`${API}/assembly/${encodeURIComponent(id)}.pdf`} target="_blank" rel="noreferrer">
+        Montageunterlagen (PDF)
+      </a>
       <table>
         <thead>
           <tr><th>Pos.</th><th>Material</th><th>Bezeichnung</th><th>Menge</th><th>Nettowert</th></tr>
@@ -207,6 +211,7 @@ function Orders({ f, setF }: { f: OrderFilters; setF: SetFilters }) {
       {error && <p className="status error">Fehler: {error}</p>}
       {data && (
         <>
+          <div className="table-scroll">
           <table>
             <thead>
               <tr><th>Auftrag</th><th>Datum</th><th>Kunde</th><th>Nettowert</th><th>Status</th></tr>
@@ -229,6 +234,7 @@ function Orders({ f, setF }: { f: OrderFilters; setF: SetFilters }) {
               {data.items.length === 0 && <tr><td colSpan={5} className="status">Keine Aufträge</td></tr>}
             </tbody>
           </table>
+          </div>
           <div className="pager">
             <button onClick={() => setF((p) => ({ ...p, page: p.page - 1, selected: null }))} disabled={f.page <= 1}>← Zurück</button>
             <span>
@@ -576,6 +582,7 @@ export default function App() {
       <SalesCharts f={f} onPickCustomer={showOrdersOf} />
       <Products f={f} />
       <Analytics />
+      <Operations />
     </main>
   );
 }

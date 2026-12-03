@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sap_client import SapQuotaError, get, get_page
 from analytics import briefing_router, router as analytics_router
+from operations import router as operations_router
 
 app = FastAPI()
 app.add_middleware(
@@ -21,6 +22,7 @@ app.add_middleware(
 )
 app.include_router(analytics_router)  # SQL-Auswertungen (PostgreSQL)
 app.include_router(briefing_router)   # Tagesbericht für n8n (PostgreSQL)
+app.include_router(operations_router)  # Bedarfsplanung, Anzahlungsrechnungen, Montageunterlagen
 
 
 @app.exception_handler(requests.RequestException)

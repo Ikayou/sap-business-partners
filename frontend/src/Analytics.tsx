@@ -50,7 +50,7 @@ const mio = (n: number) => `${(n / 1e6).toLocaleString("de-DE", { maximumFractio
 const pct = (n: number | null) =>
   n === null ? "–" : `${n.toLocaleString("de-DE", { maximumFractionDigits: 1 })} %`;
 
-function SqlBox({ sql }: { sql: string }) {
+export function SqlBox({ sql }: { sql: string }) {
   return (
     <details className="sql">
       <summary>SQL anzeigen</summary>
@@ -59,7 +59,7 @@ function SqlBox({ sql }: { sql: string }) {
   );
 }
 
-function Loading<T>({ state, children }: {
+export function Loading<T>({ state, children }: {
   state: { data?: T; error?: string; loading: boolean }; children: (data: T) => React.ReactNode;
 }) {
   if (state.loading) return <p className="status">Lädt...</p>;

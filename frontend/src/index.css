@@ -97,3 +97,19 @@ details.sql { margin-top: 14px; }
 details.sql summary { cursor: pointer; color: var(--accent); font-size: .9rem; }
 details.sql pre { background: #101828; color: #e4e7ec; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: .8rem; line-height: 1.5; }
 code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: .85em; }
+/* Einkauf & Auftragsabwicklung */
+.kpis.mrp { grid-template-columns: repeat(4, 1fr); }
+.badge.st-short { background: #fde8e8; color: #b42318; }
+.badge.st-tight { background: #fef0c7; color: #b54708; }
+.badge.st-ok { background: #dcfae6; color: #067647; }
+.badge.st-excess { background: #f2f4f7; color: var(--muted); }
+.kpi.st-short { border-left: 4px solid #f04438; }
+.kpi.st-tight { border-left: 4px solid #f79009; }
+.kpi.st-ok { border-left: 4px solid #32d583; }
+.kpi.st-excess { border-left: 4px solid #98a2b3; }
+td.num, th.num { text-align: right; }
+.doc-link { display: inline-block; margin-top: 8px; }
+/* Lange Tabellen: eigener Scrollbereich, Kopfzeile bleibt stehen */
+.table-scroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 14px; }
+.table-scroll table { margin: 0; }
+.table-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--card); box-shadow: inset 0 -1px 0 var(--border); }
